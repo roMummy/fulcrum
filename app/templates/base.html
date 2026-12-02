@@ -8,7 +8,7 @@
   <meta name="csrf-token" content="{{ csrf_token|default('', true) }}" />
   <title>{{ page_title }} - Fulcrum</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/css/style.css?v=20261126e" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261130b" />
   <link rel="stylesheet" href="/static/css/icons.css" />
   <link rel="stylesheet" href="/static/css/directory-sync.css" />
 </head>
@@ -16,7 +16,7 @@
 {% set auth_shell_paths = ['/setup', '/setup/completed'] %}
 {% set is_platform_area = request.url.path.startswith('/platform') %}
 {% set backend_home_href = '/platform/dashboard' if is_platform_area else '/dashboard' %}
-<body class="{% if request.url.path in auth_shell_paths %}auth-shell{% else %}app-shell{% endif %}">
+<body class="{% if request.url.path in auth_shell_paths %}auth-shell{% else %}app-shell{% if is_platform_area %} app-shell-platform{% endif %}{% endif %}">
   <a class="skip-link" href="#main-content">跳到主内容</a>
   {% if request.url.path in auth_shell_paths %}
   <main class="auth-layout" id="main-content" tabindex="-1">
@@ -40,7 +40,7 @@
           <img class="brand-mark" src="/static/brand-mark.svg" alt="" />
           <span class="brand-copy">
             <strong>Fulcrum</strong>
-            <small>{% if is_platform_area %}平台管理后台{% else %}企业工作台{% endif %}</small>
+            <span class="brand-scope">{% if is_platform_area %}平台管理后台{% else %}企业工作台{% endif %}</span>
           </span>
         </a>
 

@@ -3,8 +3,7 @@
 {# 积分管理:先在列表里选到某个人,再对他调整积分。选了群则列出该群全部成员。 #}
 {% block hero_actions %}
 <div class="chip-row">
-  <span class="chip chip-outline">{{ directory.summary.accounts }} 个账户</span>
-  <span class="chip chip-outline">合计 {{ directory.summary.points }} 积分</span>
+  <span class="page-meta"><strong>{{ directory.summary.accounts }}</strong> 个账户<span class="meta-sep">·</span>合计 <strong>{{ directory.summary.points }}</strong> 积分</span>
   <a class="btn btn-small btn-secondary" href="/points/ledger?return_to={{ current_list_url|urlencode }}{% if directory.group_id %}&group_id={{ directory.group_id|urlencode }}{% endif %}"><span class="i i-wallet" aria-hidden="true"></span><span>账单</span></a>
 </div>
 {% endblock %}

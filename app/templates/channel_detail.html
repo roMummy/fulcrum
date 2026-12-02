@@ -50,10 +50,10 @@
   {# 状态信息压缩为一行标签,避免占用首屏。 #}
   <div class="chip-row">
     <span class="chip {% if channel.is_enabled %}chip-success{% else %}chip-muted{% endif %}">{{ connection.label }}</span>
-    <span class="chip chip-outline">{{ channel.channel_type|channel_type_label }}</span>
-    <span class="chip chip-outline">机器人 {{ bot_name_map.get(channel.bot_id, '机器人') }}</span>
-    <span class="chip chip-outline">额度 {{ '已占用' if binding and binding.status == 'active' else '未占用' }} · 余额 {{ quota.remaining if quota else '-' }}</span>
     {{ account_presence(presence) }}
+    <span class="section-meta">{{ channel.channel_type|channel_type_label }}</span>
+    <span class="section-meta">机器人 <strong>{{ bot_name_map.get(channel.bot_id, '机器人') }}</strong></span>
+    <span class="section-meta">额度 <strong>{{ '已占用' if binding and binding.status == 'active' else '未占用' }}</strong> · 余额 <strong>{{ quota.remaining if quota else '-' }}</strong></span>
   </div>
   {% if quota_error %}<p class="notice-card notice-card-danger" aria-live="polite">{{ quota_error }}</p>{% endif %}
 </section>

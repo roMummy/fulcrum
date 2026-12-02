@@ -13,7 +13,7 @@
 {# 核心指标使用紧凑等高网格，周期指标与当前状态通过短说明区分。 #}
 <div class="metric-band platform-metric-band platform-analytics-kpis">
   {% for item in analytics.core_metric_items %}
-  <div class="metric-item">
+  <div class="metric-item{% if loop.first %} metric-item-primary{% endif %}">
     <span>{{ item.label }}</span>
     <strong>{{ item.value }}</strong>
     <div class="muted-text">{{ item.note }}</div>
@@ -37,6 +37,12 @@
       <svg class="analytics-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="入站与出站消息趋势">
         <line class="analytics-chart-grid-line" x1="2" y1="50" x2="98" y2="50"></line>
         <line class="analytics-chart-baseline" x1="2" y1="88" x2="98" y2="88"></line>
+        {% if analytics.message_trend.chart.points.inbound and ' ' in analytics.message_trend.chart.points.inbound %}
+        <polygon class="analytics-chart-area analytics-chart-area-info" points="2,88 {{ analytics.message_trend.chart.points.inbound }} 98,88"></polygon>
+        {% endif %}
+        {% if analytics.message_trend.chart.points.outbound and ' ' in analytics.message_trend.chart.points.outbound %}
+        <polygon class="analytics-chart-area analytics-chart-area-primary" points="2,88 {{ analytics.message_trend.chart.points.outbound }} 98,88"></polygon>
+        {% endif %}
         <polyline class="analytics-chart-series analytics-chart-series-info" points="{{ analytics.message_trend.chart.points.inbound }}"></polyline>
         <polyline class="analytics-chart-series analytics-chart-series-primary" points="{{ analytics.message_trend.chart.points.outbound }}"></polyline>
       </svg>
@@ -59,6 +65,9 @@
       <svg class="analytics-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="触发用户与活跃租户趋势">
         <line class="analytics-chart-grid-line" x1="2" y1="50" x2="98" y2="50"></line>
         <line class="analytics-chart-baseline" x1="2" y1="88" x2="98" y2="88"></line>
+        {% if analytics.activity_trend.chart.points.trigger_users and ' ' in analytics.activity_trend.chart.points.trigger_users %}
+        <polygon class="analytics-chart-area analytics-chart-area-primary" points="2,88 {{ analytics.activity_trend.chart.points.trigger_users }} 98,88"></polygon>
+        {% endif %}
         <polyline class="analytics-chart-series analytics-chart-series-primary" points="{{ analytics.activity_trend.chart.points.trigger_users }}"></polyline>
         <polyline class="analytics-chart-series analytics-chart-series-wood" points="{{ analytics.activity_trend.chart.points.active_tenants }}"></polyline>
       </svg>

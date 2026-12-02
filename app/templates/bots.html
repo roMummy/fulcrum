@@ -2,17 +2,15 @@
 {% from '_identity.html' import identity %}
 {% block hero_actions %}
 <div class="hero-action-cluster">
-  <span class="chip chip-outline">共 {{ bot_count }} 个机器人</span>
+  <span class="page-meta">共 <strong>{{ bot_count }}</strong> 个机器人</span>
 </div>
 {% endblock %}
 {% block content %}
 <section class="work-surface">
   <div class="section-head">
     <div>
-
       <h2>机器人列表</h2>
     </div>
-    <span class="chip chip-outline">支持批量启停</span>
   </div>
 
   {#
@@ -50,9 +48,11 @@
             <td class="col-count">{{ row.channel_count }}</td>
             <td class="col-count">{{ row.binding_count }}</td>
             <td class="col-bool"><span class="chip {% if row.bot.is_enabled %}chip-success{% else %}chip-muted{% endif %}">{{ '已启用' if row.bot.is_enabled else '已停用' }}</span></td>
-            <td class="actions table-actions">
-              <a class="btn btn-small btn-icon" href="/bots/{{ row.bot.id }}" title="详情" aria-label="详情"><span class="i i-chevron-right" aria-hidden="true"></span></a>
-              <button class="btn btn-small btn-danger" type="submit" form="delete-bot-{{ row.bot.id }}"><span class="i i-trash" aria-hidden="true"></span><span>删除</span></button>
+            <td class="col-action">
+              <div class="actions table-actions">
+                <a class="btn btn-small btn-icon" href="/bots/{{ row.bot.id }}" title="详情" aria-label="详情"><span class="i i-chevron-right" aria-hidden="true"></span></a>
+                <button class="btn btn-small btn-danger" type="submit" form="delete-bot-{{ row.bot.id }}"><span class="i i-trash" aria-hidden="true"></span><span>删除</span></button>
+              </div>
             </td>
           </tr>
           {% endfor %}

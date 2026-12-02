@@ -9,7 +9,7 @@
 <div class="hero-action-cluster">
   
   
-  <span class="chip chip-outline">渠道 #{{ channel.id }}</span>
+  <span class="page-meta">渠道 <strong>#{{ channel.id }}</strong></span>
   {% if detail %}<span class="chip {% if detail.sync_status == 'active' %}chip-success{% else %}chip-muted{% endif %}">{{ detail.sync_status_label }}</span>{% endif %}
 </div>
 {% endblock %}
@@ -91,20 +91,22 @@
     </div>
   </div>
   {% if detail.relations %}
-  <table class="table">
-    <thead><tr><th>Owner</th><th>状态</th><th>备注</th><th>删除原因</th><th>创建时间</th></tr></thead>
-    <tbody>
-      {% for relation in detail.relations %}
-      <tr>
-        <td><div>{{ relation.owner_name }}</div><div class="muted-text">{{ relation.owner_userid }}</div></td>
-        <td><span class="badge badge-{{ relation.relationship_status }}">{{ relation.relationship_status_label }}</span></td>
-        <td>{{ relation.remark }}</td>
-        <td>{{ relation.delete_reason }}</td>
-        <td>{{ relation.createtime|bj_time if relation.createtime else '-' }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-scroll">
+    <table class="table">
+      <thead><tr><th>Owner</th><th>状态</th><th>备注</th><th>删除原因</th><th>创建时间</th></tr></thead>
+      <tbody>
+        {% for relation in detail.relations %}
+        <tr>
+          <td><div>{{ relation.owner_name }}</div><div class="muted-text">{{ relation.owner_userid }}</div></td>
+          <td><span class="badge badge-{{ relation.relationship_status }}">{{ relation.relationship_status_label }}</span></td>
+          <td>{{ relation.remark }}</td>
+          <td>{{ relation.delete_reason }}</td>
+          <td>{{ relation.createtime|bj_time if relation.createtime else '-' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% else %}
   <p class="muted-text">当前联系人还没有 owner 关系。</p>
   {% endif %}

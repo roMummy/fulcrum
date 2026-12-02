@@ -18,11 +18,12 @@
   <div class="marketing-plan-grid">
     {% for plan in plans %}
     <article class="marketing-plan-card{% if plan.is_featured %} is-featured{% endif %}">
-      {% if plan.is_featured %}<span class="chip chip-success">推荐</span>{% endif %}
-      <h3>{{ plan.name }}</h3>
-      <p><strong>{{ plan.bot_limit }}</strong> 个机器人额度</p>
-      <p>月付 ¥{{ format_yuan(plan.monthly_price_cents) }}</p>
-      <p>年付 ¥{{ format_yuan(plan.yearly_price_cents) }}</p>
+      <div class="marketing-plan-head"><h3>{{ plan.name }}</h3>{% if plan.is_featured %}<span class="marketing-plan-badge">推荐</span>{% endif %}</div>
+      <p class="marketing-plan-quota"><strong>{{ plan.bot_limit }}</strong> 个机器人额度</p>
+      <dl class="marketing-price-list">
+        <div><dt>月付</dt><dd>¥{{ format_yuan(plan.monthly_price_cents) }}</dd></div>
+        <div><dt>年付</dt><dd>¥{{ format_yuan(plan.yearly_price_cents) }}</dd></div>
+      </dl>
       {% if can_manage_billing %}
       <form method="post" action="/account/orders" class="form-grid">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />

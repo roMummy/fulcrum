@@ -11,20 +11,23 @@
 {% block content %}
 {% if not channel %}
 <section class="work-surface">
-  <div class="wechat-empty">还没有接入个人微信账号。接入后，可以在这里查看账号可见的朋友圈。</div>
-  <p class="muted-text" style="text-align:center;"><a class="btn" href="/channels/connect"><span class="i i-plus" aria-hidden="true"></span><span>去接入账号</span></a></p>
+  <div class="empty-state">
+    <strong>还没有接入个人微信账号</strong>
+    <p>接入后，可以在这里查看账号可见的朋友圈。</p>
+    <a class="btn" href="/channels/connect"><span class="i i-plus" aria-hidden="true"></span><span>去接入账号</span></a>
+  </div>
 </section>
 {% else %}
 <section class="moments-page" id="moments-page" data-channel-id="{{ channel.id }}" data-has-more="{{ 1 if feed.has_more else 0 }}" data-can-refresh="{{ 1 if can_refresh else 0 }}">
   <div class="moments-bar">
     {% if channels|length > 1 %}
-    <nav class="moments-accounts" aria-label="选择账号">
-      {% for item in channels %}<a class="chip {% if item.id == channel.id %}chip-success{% else %}chip-outline{% endif %}" href="/moments?channel_id={{ item.id }}">{{ item.name }}</a>{% endfor %}
+    <nav class="moments-accounts moments-account-tabs" aria-label="选择账号">
+      {% for item in channels %}<a class="moments-account-tab{% if item.id == channel.id %} active{% endif %}" href="/moments?channel_id={{ item.id }}"{% if item.id == channel.id %} aria-current="page"{% endif %}>{{ item.name }}</a>{% endfor %}
     </nav>
     {% endif %}
     <div class="chip-row" aria-live="polite">
-      <span class="chip chip-outline" id="moments-cached">已缓存 {{ summary.cached }} 条</span>
-      <span class="chip chip-muted" id="moments-refreshed">最近刷新 {{ summary.refreshed_at|bj_time if summary.refreshed_at else '从未' }}</span>
+      <span class="section-meta" id="moments-cached">已缓存 {{ summary.cached }} 条</span>
+      <span class="section-meta" id="moments-refreshed">最近刷新 {{ summary.refreshed_at|bj_time if summary.refreshed_at else '从未' }}</span>
       <span class="chip chip-success" id="moments-running" hidden>正在从手机取回…</span>
     </div>
   </div>

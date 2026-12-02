@@ -2,8 +2,7 @@
 {% block back %}<a class="page-back" href="/plugins" title="返回插件管理" aria-label="返回插件管理"><span class="i i-arrow-left" aria-hidden="true"></span></a>{% endblock %}
 {% block hero_actions %}
 <div class="hero-action-cluster">
-  
-  <span class="chip chip-outline">绑定 {{ runtime_summary.bindings_active }}/{{ runtime_summary.bindings_total }}</span>
+  <span class="page-meta">绑定 <strong>{{ runtime_summary.bindings_active }}/{{ runtime_summary.bindings_total }}</strong></span>
 </div>
 {% endblock %}
 {% block content %}
@@ -28,38 +27,41 @@
       <strong>{{ runtime_summary.bindings_active }}/{{ runtime_summary.bindings_total }}</strong>
     </div>
   </div>
-  <table class="table">
-    <thead><tr><th>插件</th><th class="col-status">Manifest</th><th class="col-type">分类</th><th>能力清单</th><th>后台页面</th><th class="col-compact">Schema</th><th class="col-bool">执行入口</th></tr></thead>
-    <tbody>
-      {% for plugin in plugins %}
-      {% set runtime_info = plugin_runtime_map.get(plugin.code, {}) %}
-      <tr>
-        <td><a href="/plugins/{{ plugin.id }}">{{ plugin.display_name }}</a></td>
-        <td class="col-status">
-          <span class="badge {% if runtime_info.manifest_valid %}badge-enabled{% else %}badge-error{% endif %}">{{ 'valid' if runtime_info.manifest_valid else 'invalid' }}</span>
-          {% if runtime_info.manifest_errors %}
-          <div class="muted-text">详情页可查看错误</div>
-          {% endif %}
-        </td>
-        <td class="col-type">{{ runtime_info.plugin_category or '-' }}</td>
-        <td>{{ runtime_info.capabilities|join(', ') if runtime_info.capabilities else '-' }}</td>
-        <td>
-          {% if runtime_info.admin_extension and runtime_info.admin_extension.enabled %}
-          <a href="{{ runtime_info.admin_extension.base_path }}">进入业务后台</a>
-          {% else %}
-          {{ runtime_info.admin_surfaces|join(', ') if runtime_info.admin_surfaces else '-' }}
-          {% endif %}
-        </td>
-        <td class="col-compact">{{ runtime_info.schema_version or '-' }}</td>
-        <td class="col-bool">{{ '可执行' if runtime_info.supports_execution else '不可执行' }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-scroll">
+    <table class="table">
+      <thead><tr><th>插件</th><th class="col-status">Manifest</th><th class="col-type">分类</th><th>能力清单</th><th>后台页面</th><th class="col-compact">Schema</th><th class="col-bool">执行入口</th></tr></thead>
+      <tbody>
+        {% for plugin in plugins %}
+        {% set runtime_info = plugin_runtime_map.get(plugin.code, {}) %}
+        <tr>
+          <td><a href="/plugins/{{ plugin.id }}">{{ plugin.display_name }}</a></td>
+          <td class="col-status">
+            <span class="badge {% if runtime_info.manifest_valid %}badge-enabled{% else %}badge-error{% endif %}">{{ 'valid' if runtime_info.manifest_valid else 'invalid' }}</span>
+            {% if runtime_info.manifest_errors %}
+            <div class="muted-text">详情页可查看错误</div>
+            {% endif %}
+          </td>
+          <td class="col-type">{{ runtime_info.plugin_category or '-' }}</td>
+          <td>{{ runtime_info.capabilities|join(', ') if runtime_info.capabilities else '-' }}</td>
+          <td>
+            {% if runtime_info.admin_extension and runtime_info.admin_extension.enabled %}
+            <a href="{{ runtime_info.admin_extension.base_path }}">进入业务后台</a>
+            {% else %}
+            {{ runtime_info.admin_surfaces|join(', ') if runtime_info.admin_surfaces else '-' }}
+            {% endif %}
+          </td>
+          <td class="col-compact">{{ runtime_info.schema_version or '-' }}</td>
+          <td class="col-bool">{{ '可执行' if runtime_info.supports_execution else '不可执行' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </section>
 
 <section class="work-surface">
-  <table class="table">
+  <div class="table-scroll">
+    <table class="table">
     <thead><tr><th class="col-id">绑定ID</th><th>插件</th><th>Bot</th><th class="col-status">配置状态</th><th class="col-status">运行态</th><th class="col-type">分类</th><th>能力清单</th><th class="col-time">最近重载</th><th class="col-time">最近执行</th><th>执行摘要</th><th>最近调度</th><th class="col-action">操作</th></tr></thead>
     <tbody>
       {# 每个绑定行使用完整运行视图，循环变量必须与下方字段读取保持一致。 #}
@@ -112,7 +114,8 @@
       <tr><td colspan="12"><div class="empty-state"><strong>暂无插件绑定</strong><p>先在插件管理页把插件绑定到机器人。</p></div></td></tr>
       {% endfor %}
     </tbody>
-  </table>
+    </table>
+  </div>
 </section>
 {% endblock %}
 {% block scripts %}

@@ -43,7 +43,7 @@
 </section>
 
 <section class="page-section">
-  <div class="section-head"><div><h2>开放应用清单</h2><p class="muted-text">轮换密钥后旧密钥立即失效，请同步更新你的业务系统。</p></div><span class="chip chip-outline">{{ open_api_apps|length }} 个</span></div>
+  <div class="section-head"><div><h2>开放应用清单</h2><p class="muted-text">轮换密钥后旧密钥立即失效，请同步更新你的业务系统。</p></div><span class="section-meta"><strong>{{ open_api_apps|length }}</strong> 个</span></div>
   <div class="record-list">
     {% for item in open_api_apps %}
     {% set app = item.app %}

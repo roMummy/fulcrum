@@ -7,7 +7,7 @@
 <div class="hero-action-cluster">
   
   <a class="btn" href="/channels/{{ channel.id }}/workwechat/contacts/new">新增联系人</a>
-  <span class="chip chip-outline">渠道 #{{ channel.id }}</span>
+  <span class="page-meta">渠道 <strong>#{{ channel.id }}</strong></span>
 </div>
 {% endblock %}
 {% block content %}
@@ -30,7 +30,7 @@
       <a class="btn btn-secondary" href="/chatrooms?channel_id={{ channel.id }}"><span class="i i-users" aria-hidden="true"></span><span>群管理</span></a>
     </div>
   </div>
-  <div class="stats-grid compact-grid">
+  <div class="metric-band metric-band-compact">
     <div class="metric-item "><span>联系人总数</span><strong>{{ list_view.total }}</strong></div>
     <div class="metric-item "><span>有效</span><strong>{{ list_view.status_counts.get('active', 0) }}</strong></div>
     <div class="metric-item "><span>已删除</span><strong>{{ list_view.status_counts.get('deleted', 0) }}</strong></div>
@@ -69,39 +69,41 @@
     </form>
   </details>
   {% if list_view['items'] %}
-  <table class="table">
-    <thead>
-      <tr>
-        <th>联系人</th>
-        <th>类型</th>
-        <th>公司</th>
-        <th>手机 / 邮箱</th>
-        <th class="col-status">状态</th>
-        <th class="col-action">操作</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for item in list_view['items'] %}
-      <tr>
-        <td>
-          <div><a href="{{ item.detail_url }}">{{ item.name }}</a></div>
-          <div class="muted-text value-break">{{ item.contact_external_id }}</div>
-        </td>
-        <td>{{ item.contact_kind_label }}</td>
-        <td>
-          <div>{{ item.corp_name }}</div>
-          <div class="muted-text">{{ item.position }}</div>
-        </td>
-        <td>
-          <div>{{ item.mobile }}</div>
-          <div class="muted-text">{{ item.email }}</div>
-        </td>
-        <td class="col-status"><span class="badge badge-{{ item.sync_status }}">{{ item.sync_status_label }}</span></td>
-        <td class="col-action"><a class="btn btn-secondary" href="{{ item.detail_url }}">查看</a></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>联系人</th>
+          <th>类型</th>
+          <th>公司</th>
+          <th>手机 / 邮箱</th>
+          <th class="col-status">状态</th>
+          <th class="col-action">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in list_view['items'] %}
+        <tr>
+          <td>
+            <div><a href="{{ item.detail_url }}">{{ item.name }}</a></div>
+            <div class="muted-text value-break">{{ item.contact_external_id }}</div>
+          </td>
+          <td>{{ item.contact_kind_label }}</td>
+          <td>
+            <div>{{ item.corp_name }}</div>
+            <div class="muted-text">{{ item.position }}</div>
+          </td>
+          <td>
+            <div>{{ item.mobile }}</div>
+            <div class="muted-text">{{ item.email }}</div>
+          </td>
+          <td class="col-status"><span class="badge badge-{{ item.sync_status }}">{{ item.sync_status_label }}</span></td>
+          <td class="col-action"><a class="btn btn-secondary" href="{{ item.detail_url }}">查看</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% else %}
   <p class="muted-text">当前渠道还没有联系人。可以先手动新增，或通过上方按钮从企微 Hook 同步联系人。</p>
   {% endif %}

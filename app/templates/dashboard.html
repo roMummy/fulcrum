@@ -2,63 +2,59 @@
 {% from '_dashboard_chart.html' import trend_chart %}
 {% from '_identity.html' import identity %}
 {% block hero_actions %}
-<div class="chip-row">
-  <span class="chip chip-outline">近 24 小时</span>
-</div>
+<span class="page-meta">统计窗口 · 近 24 小时</span>
 {% endblock %}
 {% block content %}
-{# 首屏指标使用等高紧凑网格，时间范围移到页头，避免重复总览标题挤占数据区。 #}
+{# 首屏指标合并为单一细线网格带，关键异常仅在非零时着危险色。 #}
 <section class="dashboard-overview">
   <div class="metric-band dashboard-kpi-grid">
-    <div class="metric-item">
+    <div class="metric-item metric-item-primary">
       <span>今日入站</span>
       <strong>{{ dashboard_metrics.inbound_today }}</strong>
-      <div class="muted-text">从今日 00:00 开始累计</div>
+      <div class="muted-text">今日 00:00 起</div>
     </div>
     <div class="metric-item">
       <span>24h 入站</span>
       <strong>{{ dashboard_metrics.inbound_24h }}</strong>
-      <div class="muted-text">最近 24 小时入站消息</div>
     </div>
     <div class="metric-item">
       <span>24h 出站</span>
       <strong>{{ dashboard_metrics.outbound_24h }}</strong>
-      <div class="muted-text">最近 24 小时成功入库的出站消息</div>
+      <div class="muted-text">成功入库出站</div>
     </div>
     <div class="metric-item">
       <span>活跃机器人</span>
       <strong>{{ dashboard_metrics.active_bots_24h }}</strong>
-      <div class="muted-text">最近 24 小时有消息流动</div>
+      <div class="muted-text">24h 有消息流动</div>
     </div>
     <div class="metric-item">
       <span>活跃用户</span>
       <strong>{{ dashboard_metrics.active_users_24h }}</strong>
-      <div class="muted-text">按渠道内发送者 ID 去重</div>
+      <div class="muted-text">按发送者去重</div>
     </div>
     <div class="metric-item">
       <span>活跃群组</span>
       <strong>{{ dashboard_metrics.active_groups_24h }}</strong>
-      <div class="muted-text">最近 24 小时有群聊入站</div>
     </div>
     <div class="metric-item">
       <span>插件触发</span>
       <strong>{{ dashboard_metrics.plugin_triggers_24h }}</strong>
-      <div class="muted-text">最近 24 小时插件调度次数</div>
+      <div class="muted-text">24h 调度次数</div>
     </div>
     <div class="metric-item">
       <span>插件成功率</span>
       <strong>{{ dashboard_metrics.plugin_success_rate_24h }}%</strong>
-      <div class="muted-text">按最近 24 小时已执行插件计算</div>
+      <div class="muted-text">已执行插件占比</div>
     </div>
-    <div class="metric-item metric-item-danger">
+    <div class="metric-item{% if dashboard_metrics.abnormal_channels %} metric-item-danger{% endif %}">
       <span>异常渠道</span>
       <strong>{{ dashboard_metrics.abnormal_channels }}</strong>
-      <div class="muted-text">启用中但状态异常的渠道</div>
+      <div class="muted-text">启用中状态异常</div>
     </div>
-    <div class="metric-item metric-item-danger">
+    <div class="metric-item{% if dashboard_metrics.open_alerts %} metric-item-danger{% endif %}">
       <span>未恢复告警</span>
       <strong>{{ dashboard_metrics.open_alerts }}</strong>
-      <div class="muted-text">需要持续关注的问题</div>
+      <div class="muted-text">需关注问题</div>
     </div>
   </div>
 </section>
@@ -67,43 +63,21 @@
   <section class="page-section">
     <div class="section-head">
       <div>
-
         <h2>入站趋势</h2>
       </div>
-      <span class="chip chip-outline">近 24 小时</span>
+      <div class="section-meta">峰值 <strong>{{ trend_series.inbound_chart.max_value }}</strong><span class="meta-sep">·</span>最新 1h <strong>{{ trend_series["items"][-1].inbound if trend_series["items"] else 0 }}</strong></div>
     </div>
     {{ trend_chart(trend_series.inbound_chart, '最近 24 小时入站消息趋势') }}
-    <div class="metric-band metric-band-compact">
-      <div class="metric-item">
-        <span>峰值</span>
-        <strong>{{ trend_series.inbound_chart.max_value }}</strong>
-      </div>
-      <div class="metric-item">
-        <span>最新一小时</span>
-        <strong>{{ trend_series["items"][-1].inbound if trend_series["items"] else 0 }}</strong>
-      </div>
-    </div>
   </section>
 
   <section class="page-section">
     <div class="section-head">
       <div>
-
         <h2>插件使用趋势</h2>
       </div>
-      <span class="chip chip-outline">近 24 小时</span>
+      <div class="section-meta">峰值 <strong>{{ trend_series.plugin_chart.max_value }}</strong><span class="meta-sep">·</span>最新 1h <strong>{{ trend_series["items"][-1].plugin_trigger if trend_series["items"] else 0 }}</strong></div>
     </div>
     {{ trend_chart(trend_series.plugin_chart, '最近 24 小时插件触发趋势', 'success') }}
-    <div class="metric-band metric-band-compact">
-      <div class="metric-item">
-        <span>峰值</span>
-        <strong>{{ trend_series.plugin_chart.max_value }}</strong>
-      </div>
-      <div class="metric-item">
-        <span>最新一小时</span>
-        <strong>{{ trend_series["items"][-1].plugin_trigger if trend_series["items"] else 0 }}</strong>
-      </div>
-    </div>
   </section>
 </div>
 
@@ -111,7 +85,6 @@
   <section class="page-section">
     <div class="section-head">
       <div>
-
         <h2>热门插件</h2>
       </div>
     </div>
@@ -122,7 +95,7 @@
           <strong>{{ item.label }}</strong>
           <p class="muted-text">{{ item.sub_label or '最近 24 小时' }}</p>
         </div>
-        <span class="chip chip-outline">{{ item.value }}</span>
+        <strong class="ranking-value">{{ item.value }}</strong>
       </div>
       {% else %}
       <p class="muted-text">当前还没有插件执行记录。</p>
@@ -133,10 +106,9 @@
   <section class="page-section">
     <div class="section-head">
       <div>
-
         <h2>活跃机器人</h2>
       </div>
-      <a class="chip chip-action" href="/bots">查看全部</a>
+      <a class="text-link" href="/bots">查看全部</a>
     </div>
     <div class="dashboard-ranking-list">
       {% for item in rankings.bots %}
@@ -145,7 +117,7 @@
           <strong>{% if item.href %}<a href="{{ item.href }}">{{ item.label }}</a>{% else %}{{ item.label }}{% endif %}</strong>
           <p class="muted-text">最近 24 小时入站消息</p>
         </div>
-        <span class="chip chip-outline">{{ item.value }}</span>
+        <strong class="ranking-value">{{ item.value }}</strong>
       </div>
       {% else %}
       <p class="muted-text">当前还没有活跃机器人数据。</p>
@@ -158,7 +130,6 @@
   <section class="page-section">
     <div class="section-head">
       <div>
-
         <h2>活跃用户</h2>
       </div>
     </div>
@@ -166,7 +137,7 @@
       {% for item in rankings.users %}
       <div class="dashboard-ranking-row">
         <div>{{ identity(item.identity) }}</div>
-        <span class="chip chip-outline">{{ item.value }}</span>
+        <strong class="ranking-value">{{ item.value }}</strong>
       </div>
       {% else %}
       <p class="muted-text">当前还没有活跃用户数据。</p>
@@ -177,7 +148,6 @@
   <section class="page-section">
     <div class="section-head">
       <div>
-
         <h2>活跃群组</h2>
       </div>
     </div>
@@ -185,7 +155,7 @@
       {% for item in rankings.chatrooms %}
       <div class="dashboard-ranking-row">
         <div>{{ identity(item.identity) }}</div>
-        <span class="chip chip-outline">{{ item.value }}</span>
+        <strong class="ranking-value">{{ item.value }}</strong>
       </div>
       {% else %}
       <p class="muted-text">当前还没有活跃群组数据。</p>
@@ -197,7 +167,6 @@
 <section class="page-section">
   <div class="section-head">
     <div>
-
       <h2>实时运维态势</h2>
     </div>
   </div>
@@ -232,28 +201,29 @@
 <section class="page-section">
   <div class="section-head">
     <div>
-
       <h2>机器人总览</h2>
     </div>
-    <a class="chip chip-action" href="/bots">查看全部</a>
+    <a class="text-link" href="/bots">查看全部</a>
   </div>
-  <table class="table">
-    <thead><tr><th>机器人</th><th class="col-status">状态</th><th class="col-count">渠道</th><th class="col-count">插件</th><th class="col-count">会话</th><th class="col-count">消息</th><th class="col-action">操作</th></tr></thead>
-    <tbody>
-      {% for row in bot_rows %}
-      <tr>
-        <td>{{ row.bot.name }}</td>
-        <td class="col-status"><span class="badge badge-{{ row.bot.status|lower }}">{{ row.bot.status }}</span></td>
-        <td class="col-count">{{ row.channels }}</td>
-        <td class="col-count">{{ row.plugins }}</td>
-        <td class="col-count">{{ row.conversations }}</td>
-        <td class="col-count">{{ row.messages }}</td>
-        <td class="col-action"><a class="btn btn-small" href="/bots/{{ row.bot.id }}">进入机器人</a></td>
-      </tr>
-      {% else %}
-      <tr><td colspan="7" class="empty-state">当前还没有机器人。</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-scroll">
+    <table class="table">
+      <thead><tr><th>机器人</th><th class="col-status">状态</th><th class="col-count">渠道</th><th class="col-count">插件</th><th class="col-count">会话</th><th class="col-count">消息</th><th class="col-action">操作</th></tr></thead>
+      <tbody>
+        {% for row in bot_rows %}
+        <tr>
+          <td>{{ row.bot.name }}</td>
+          <td class="col-status"><span class="badge badge-{{ row.bot.status|lower }}">{{ row.bot.status }}</span></td>
+          <td class="col-count">{{ row.channels }}</td>
+          <td class="col-count">{{ row.plugins }}</td>
+          <td class="col-count">{{ row.conversations }}</td>
+          <td class="col-count">{{ row.messages }}</td>
+          <td class="col-action"><a class="btn btn-small" href="/bots/{{ row.bot.id }}">进入机器人</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty-state">当前还没有机器人。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </section>
 {% endblock %}

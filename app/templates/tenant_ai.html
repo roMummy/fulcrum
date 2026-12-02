@@ -65,7 +65,7 @@
 </section>
 
 <section class="page-section">
-  <div class="section-head"><div><h2>最近的 AI 决策</h2></div><span class="chip chip-outline">{{ decisions|length }} 条</span></div>
+  <div class="section-head"><div><h2>最近的 AI 决策</h2></div><span class="section-meta"><strong>{{ decisions|length }}</strong> 条</span></div>
   <div class="record-list">
     {% for item in decisions %}
     <article class="record-row">

@@ -7,7 +7,7 @@
 {% endblock %}
 {% block content %}
 <section class="work-surface">
-  <form method="get" action="/points/ledger" class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr)) auto;align-items:end;margin-bottom:16px;">
+  <form method="get" action="/points/ledger" class="form-grid points-ledger-filter">
     {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}" />{% endif %}
     <label><span>成员</span><input type="search" name="q" value="{{ directory.keyword }}" placeholder="昵称或微信号" /></label>
     <label><span>群</span>
@@ -39,7 +39,7 @@
         <td>{{ identity(item.identity) }}</td>
         <td>{{ identity(item.group, 'sm', false) }}</td>
         <td>{{ item.source_label }}{% if item.description and item.description != item.source_label %}<br /><small class="muted-text">{{ item.description }}{% if item.operator %} · {{ item.operator }}{% endif %}</small>{% endif %}</td>
-        <td class="col-compact"><strong style="color:{{ '#16a34a' if item.delta > 0 else '#dc2626' }};">{{ '+' if item.delta > 0 }}{{ item.delta }}</strong></td>
+        <td class="col-compact"><strong class="{{ 'delta-positive' if item.delta > 0 else 'delta-negative' }}">{{ '+' if item.delta > 0 }}{{ item.delta }}</strong></td>
         <td class="col-compact">{{ item.balance_after }}</td>
       </tr>
       {% endfor %}

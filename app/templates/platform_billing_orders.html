@@ -11,7 +11,7 @@
           <td>{{ order.tenant.name }}</td>
           <td>{{ order.plan.name }}</td>
           <td>{{ '月付' if order.billing_cycle == 'monthly' else '年付' }}</td>
-          <td>¥{{ format_yuan(order.amount_cents) }}</td>
+          <td class="col-compact">¥{{ format_yuan(order.amount_cents) }}</td>
           <td>{{ status_labels.get(order.status, order.status) }}</td>
           <td>{{ format_time(order.payment_submitted_at or order.created_at) }}</td>
         </tr>

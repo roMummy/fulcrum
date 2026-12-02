@@ -11,7 +11,7 @@
   {% endfor %}
   {# 只读角色也能查看已保存记录；真正发起检测仍由接口校验运营权限。 #}
   <a class="btn btn-secondary" href="/contacts/check?channel_id={{ directory.channel_id or 0 }}&return_to={{ current_list_url|urlencode }}">好友检测</a>
-  <span class="chip chip-outline">共 {{ directory.paging.total }} 位好友</span>
+  <span class="page-meta">共 <strong>{{ directory.paging.total }}</strong> 位好友</span>
 </div>
 {% endblock %}
 {% block content %}

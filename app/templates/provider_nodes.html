@@ -1,18 +1,16 @@
 {% extends 'base.html' %}
 {% block hero_actions %}
 <div class="hero-action-cluster">
+  <span class="page-meta">已用 <strong>{{ quota.used }} / {{ quota.limit }}</strong><span class="meta-sep">·</span>剩余 <strong>{{ quota.remaining }}</strong></span>
   {% if can_manage_provider_nodes %}
   <button class="btn" type="button" data-modal-open="create-provider-node-modal">连接客户端</button>
   {% endif %}
-  <span class="chip chip-outline">已用 {{ quota.used }} / {{ quota.limit }}</span>
-  <span class="chip {% if quota.remaining > 0 %}chip-success{% else %}chip-muted{% endif %}">剩余 {{ quota.remaining }}</span>
 </div>
 {% endblock %}
 {% block content %}
 <section class="work-surface">
   <div class="section-head">
     <div>
-
       <h2>客户端额度</h2>
     </div>
   </div>
@@ -27,10 +25,9 @@
 <section class="work-surface">
   <div class="section-head">
     <div>
-
       <h2>企业微信客户端</h2>
     </div>
-    <span class="chip chip-outline">一个客户端可连接多个企微账号</span>
+    <span class="section-meta">一个客户端可连接多个企微账号</span>
   </div>
   <div class="table-scroll">
     <table class="table">

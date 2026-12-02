@@ -40,7 +40,7 @@
   <section class="work-surface contact-check-result" data-result-category="{{ category }}" aria-labelledby="contact-check-title-{{ category }}">
     <div class="contact-check-result-heading">
       <h2 id="contact-check-title-{{ category }}">{{ title }}{% if category == 'friend' %} <span class="chip chip-outline">推测</span>{% endif %}</h2>
-      <span class="chip chip-outline"><span data-result-count="{{ category }}">0</span> 位</span>
+      <span class="section-meta"><strong data-result-count="{{ category }}">0</strong> 位</span>
     </div>
     {% if category != 'friend' %}
     <div class="contact-check-batch">

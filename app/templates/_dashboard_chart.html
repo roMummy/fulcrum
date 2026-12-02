@@ -15,6 +15,7 @@
         <line class="analytics-chart-grid-line" x1="0" y1="0" x2="100" y2="0"></line>
         <line class="analytics-chart-grid-line" x1="0" y1="50" x2="100" y2="50"></line>
         <line class="analytics-chart-baseline" x1="0" y1="100" x2="100" y2="100"></line>
+        {% if chart.points and (items | length) > 1 %}<polygon points="0,100 {{ chart.points }} 100,100" class="chart-area chart-area-{{ tone }}"></polygon>{% endif %}
         <polyline points="{{ chart.points }}" class="chart-line chart-line-{{ tone }}"></polyline>
       </svg>
       {# 数据点标注用绝对定位的 HTML，避免 SVG 因 preserveAspectRatio=none 把文字拉伸变形。 #}

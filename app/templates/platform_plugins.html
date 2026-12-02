@@ -55,7 +55,7 @@
     {{ usage_card(plugin.code, plugin.display_name) }}
     <footer class="plugin-card-footer pp-card-chips">
       <button class="pp-chip-btn" type="button" data-pp-open-visibility title="设置哪些租户能用这个插件"><span data-pp-vis-chip>{{ visibility_labels.get(plugin.visibility, '未知') }}</span></button>
-      {% if row.usage.bindings %}<span class="chip chip-muted" title="{{ row.usage.enabled }}/{{ row.usage.bindings }} 个绑定启用">{{ row.usage.tenants }} 个租户在用</span>{% endif %}
+      {% if row.usage.bindings %}<span class="section-meta" title="{{ row.usage.enabled }}/{{ row.usage.bindings }} 个绑定启用">{{ row.usage.tenants }} 个租户在用</span>{% endif %}
       {% if row.versions %}<button class="pp-chip-btn" type="button" data-pp-open-versions title="回滚到旧版本">历史版本 {{ row.versions|length }}</button>{% endif %}
       <span class="chip chip-danger" data-pp-off-chip{% if not stopped %} hidden{% endif %}>已停用</span>
       {# 卸载复用全站确认弹窗，影响范围放在确认步骤，卡片只保留一个明确操作。 #}

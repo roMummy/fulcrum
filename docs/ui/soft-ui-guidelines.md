@@ -38,32 +38,33 @@ Reference CSS variables instead of copying literal values into new styles.
 | --- | --- |
 | Page / main surface | `--bg` `#f5f6fa` / `--surface` `#ffffff` |
 | Inputs / secondary surfaces | `--surface-soft` `#f8fafc` / `--surface-muted` `#f1f5f9` |
-| Heading / body / supporting text | `--text` `#1f2937` / `--text-soft` `#475569` / `--muted` `#64748b` |
+| Heading / body / supporting text | `--text` `#1f2937` / `--text-soft` `#475569` / `--muted` `#5b677a` |
 | Brand / primary action / selection | `--primary` `#6366f1` / `--primary-strong` `#5154c9` / `--primary-soft` `#eeefff` |
-| Borders | `--border` `#e8ecf3` / `--border-strong` `#cdd5e4` |
+| Borders | `--border` `#e5eaf3` / `--border-strong` `#cbd5e1` |
 | Status | `--success` `#18745e`, `--info` `#496ba8`, `--warning` `#a66416`, `--danger` `#bd4260`, with their soft backgrounds |
 | Surface / control / compact radii | `--radius-lg` 20px / `--radius-md` 16px / `--radius-sm` 10px |
-| Elevation / focus | `--shadow-card`, `--shadow-soft`, `--focus` |
+| Elevation / motion / focus | `--shadow-card`, `--shadow-soft`, `--ease-out` `cubic-bezier(0.22, 1, 0.36, 1)`, `--focus` |
 | Admin content width | `--content-width` 1600px; desktop side padding 24px |
 
 Use the self-hosted Albert Sans / Noto Sans SC fonts. Chinese body weight is 400;
-headings use 600–650. Prefer tabular numerals for comparable numbers. Do not fetch
-remote fonts or shrink body text to create density.
+headings use 600–680 with `-0.02em` tracking. Prefer `tabular-nums` for comparable numbers. Do not fetch
+remote fonts or shrink body text to create density; keep console above-the-fold text at `>= 13px`.
 
 | Text | Desktop | Mobile |
 | --- | --- | --- |
-| Admin page title | 26px | 24px |
-| Section title | 18px | 17–18px |
-| Key metric | 30px | 26px |
-| Body | 14px, line-height 1.6 | 14–15px, line-height 1.6 |
-| Field/table label | 13px | 13–14px |
-| Supporting information | 12px | 12px |
+| Admin page title | 28px | 24px |
+| Section title | 17px | 17px |
+| Key metric | 32px | 26px |
+| Body | 14px, line-height 1.6 | 15px, line-height 1.6 |
+| Field/table label & meta | 13px | 13–14px |
+| Supporting information | 12–13px | 12–13px |
 | Login title | 30px | 26px |
 | Marketing title | 64px | 44–48px |
 
 Use the stronger primary color for white-text actions. Status and chart legends
 need text as well as color. Target at least 4.5:1 contrast for ordinary text.
-Keep data surfaces still; interactive controls may rise at most 2px on hover,
+Keep data surfaces still; interactive controls use explicit property transitions
+(`160ms–200ms` `--ease-out`, never `transition: all`) and may rise at most 1–2px on hover,
 with active/focus/disabled states and no layout shift. Respect reduced motion.
 
 ## Layout and content
@@ -71,17 +72,23 @@ with active/focus/disabled states and no layout shift. Respect reduced motion.
 - Prefer 16–20px section gaps and 18–20px surface padding. Form fields use
   14–16px gaps and 6px between label and input. Public sections may use about
   64px spacing; public content width is 1200px and the auth shell about 1040px.
-- Keep the 64px top bar, one page `h1`, nearby primary action and about 20px
-  before the content. Secondary navigation wraps naturally without horizontal
-  scrolling. Platform and tenant navigation retain their distinct responsibilities.
-- Prefer compact record lists/tables for business data. Put filters near results,
-  wrapping on desktop and collapsing on mobile while showing active filters.
-  Use add/edit dialogs for users, tenants and plans rather than large inline forms.
-- Plugin catalogs use three columns on desktop, two on tablet and one on mobile.
-  Show the full useful description, version and configuration entry; retain
-  actionable warnings. Long configuration fields take a row; short values fit
-  their content. Each label and field share one grid cell.
-- Use a single raised surface per section. Grid items must shrink and stretch
+- Keep the 64px top bar with a prominent brand wordmark (`700`), one page `h1` without decorative eyebrow/kicker prefixes, nearby primary action or plain `.page-meta`, and about 20px before the content.
+  Secondary navigation uses a compact segmented strip (`.section-tabs`) that wraps naturally without horizontal scrolling. Platform and tenant navigation retain their distinct responsibilities.
+- Public marketing, pricing, developer documentation, and secondary console surfaces share the same hairline-framed (`1px solid var(--border)`) Soft UI geometry, `>= 13px` above-the-fold typography, and `140ms–200ms` `--ease-out` interactive transitions.
+- Use plain typographic metadata (`.page-meta`, `.section-meta`, `.ranking-value`)
+  for counts, time windows and ranking metrics instead of decorative `chip-outline`
+  capsules; reserve `chip-*` and `badge-*` for genuine semantic status cells or controls.
+- Prefer compact record lists/tables for business data, with hairline header dividers.
+  Put filters near results, wrapping on desktop and collapsing on mobile while
+  showing active filters. Use add/edit dialogs for users, tenants and plans rather
+  than large inline forms.
+- Plugin catalogs use four columns on wide desktop, three on standard desktop,
+  two on tablet and one on mobile. Show the full useful description, plain version
+  text and configuration entry; retain actionable warnings. Long configuration
+  fields take a row; short values fit their content. Each label and field share
+  one grid cell.
+- Use a single 1px-bordered raised surface per section, and group top-level KPIs in
+  a unified hairline-divided `.metric-band`. Grid items must shrink and stretch
   naturally; avoid nested raised cards, fixed-height clipping and oversized empty
   states. Typical chart height is about 210px. Preserve exact readings in an
   accessible detail view when simplifying a chart.
