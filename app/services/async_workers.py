@@ -31,6 +31,7 @@ from app.services.plugin_scopes import plugin_group_conversation_enabled
 from app.services.self_sent import is_self_sent
 from app.services.plugin_runtime.scheduler import process_plugin_scheduled_action_job, schedule_due_plugin_actions
 from app.services.task_queue import (
+    GROUP_RELAY_MEDIA_JOB,
     INBOUND_MEDIA_FETCH_JOB,
     MAIBOT_MEDIA_FORWARD_JOB,
     OPEN_WEBHOOK_DELIVERY_JOB,
@@ -201,6 +202,7 @@ def _run_single_job() -> bool:
                 INBOUND_MEDIA_FETCH_JOB,
                 MAIBOT_MEDIA_FORWARD_JOB,
                 OPEN_WEBHOOK_DELIVERY_JOB,
+                GROUP_RELAY_MEDIA_JOB,
             ),
         )
         if not claimed_job:
@@ -243,6 +245,12 @@ def _run_single_job() -> bool:
                     return True
             elif job.job_type == OPEN_WEBHOOK_DELIVERY_JOB:
                 result = process_open_webhook_delivery_job(db, payload)
+            elif job.job_type == GROUP_RELAY_MEDIA_JOB:
+                from app.services.group_relay import process_group_relay_media_job
+
+                result = process_group_relay_media_job(db, job, payload)
+                if isinstance(result, dict) and result.get("status") == "deferred":
+                    return True
             else:
                 raise ValueError(f"unsupported job type: {job.job_type}")
             complete_job(db, job, result=result)
@@ -334,6 +342,17 @@ def _process_plugin_dispatch_job(db: Session, payload: dict[str, Any]) -> dict[s
             db.commit()
         return {'dispatch': expired, 'raw_event_id': raw_event_id,
             'executed_plugins': [], 'executed_group_features': []}
+    # 跨群转发回显（含同租户其他机器人账号转发进群的消息与短窗指纹）绝不进入治理、群功能、插件、AI 或二次转发。
+    from app.services.group_relay import dispatch_group_relay, is_relay_echo
+
+    if is_relay_echo(db, channel, normalized_event):
+        summary = {"mode": "relay_echo", "status": "skipped", "reason": "relay_echo", "raw_event_id": raw_event_id}
+        raw_event = db.get(RawWebhookEvent, raw_event_id) if raw_event_id else None
+        if raw_event is not None:
+            raw_event.dispatch_summary_json = dump_json_for_text_column(summary)
+            raw_event.status = "dispatched"
+        db.commit()
+        return {"dispatch": summary, "raw_event_id": raw_event_id, "executed_plugins": [], "executed_group_features": []}
     # 治理独立于普通回复规则和插件消费顺序；命中后不能再触发 AI、积分或其他副作用。
     from app.services.group_moderation.service import check_message
 
@@ -361,6 +380,18 @@ def _process_plugin_dispatch_job(db: Session, payload: dict[str, Any]) -> dict[s
         skip_ai_intent=consumed_command(executed_features),
     )
     dispatch_payload = serialize_dispatch_report(dispatch_report)
+    # 跨群聊天在群功能与插件调度之后执行：凡已命中治理、群功能、插件或指令前缀的消息均跳过，严格不跨群触发指令。
+    group_relay_result = dispatch_group_relay(
+        db,
+        channel,
+        normalized_event,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        executed_features=executed_features,
+        dispatch_report=dispatch_report,
+    )
+    if group_relay_result is not None:
+        dispatch_payload["group_relay"] = group_relay_result
     _record_plugin_dispatch_errors(
         db,
         channel=channel,

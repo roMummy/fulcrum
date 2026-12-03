@@ -84,6 +84,23 @@ class PlatformProtocolService(Base, TimestampMixin):
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
 
 
+class PlatformComponent(Base, TimestampMixin):
+    """平台基础设施组件开关，与租户插件绑定和租户配置完全分离。"""
+
+    __tablename__ = "platform_components"
+    __table_args__ = (
+        CheckConstraint("code IN ('kitesurf', 'hindsight')", name="ck_platform_components_code"),
+        CheckConstraint("health_status IN ('unknown', 'healthy', 'unhealthy', 'unconfigured')", name="ck_platform_components_health"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    health_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown", index=True)
+    last_checked_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_result_summary: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
 class PlatformProxy(Base, TimestampMixin):
     """平台统一维护的 SOCKS 登录代理，不归属于任何单个租户。"""
 

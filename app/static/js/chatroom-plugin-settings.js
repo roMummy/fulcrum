@@ -100,6 +100,8 @@
       if (show) visible += 1;
     });
     if (emptyNotice) emptyNotice.hidden = visible > 0;
+    const workbench = document.querySelector("[data-group-plugin-list]");
+    if (workbench) workbench.dispatchEvent(new CustomEvent("gf:workbench-refresh"));
   }
 
   if (searchInput) {

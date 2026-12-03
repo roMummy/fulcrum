@@ -26,6 +26,7 @@ from urllib.parse import quote
 from app.core.logging import get_logger
 from app.core.settings import settings
 from app.core.time import now_shanghai
+from app.services.platform_components import is_component_enabled
 
 logger = get_logger(__name__)
 
@@ -50,7 +51,7 @@ _lock = threading.Lock()
 
 
 def is_configured() -> bool:
-    return bool(str(settings.hindsight_url or "").strip())
+    return bool(str(settings.hindsight_url or "").strip()) and is_component_enabled("hindsight")
 
 
 def _base_url() -> str:

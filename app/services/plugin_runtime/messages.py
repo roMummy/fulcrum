@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -10,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.tenant_context import require_tenant_id
 from app.core.time import ensure_shanghai_datetime
 from app.models.entities import BotPlugin, Conversation, Message
+from app.services.message_view import REFER_LABELS, parse_quote_payload
 from app.services.plugin_runtime.contracts import PluginExecutionContext
 
 
@@ -32,6 +35,9 @@ class PluginMessageRecord:
     sender_name: str
     content: str
     formatted_text: str
+    message_type: str = "text"
+    quoted_sender: str | None = None
+    quoted_content: str | None = None
 
 
 @dataclass(frozen=True)
@@ -57,8 +63,15 @@ class PluginMessageReader:
         self.db = db
         self.context = context
 
-    def read(self, *, start_at: datetime, end_at: datetime, limit: int) -> PluginMessageBatch:
-        """校验完整归属后读取时间范围内最近的文本消息，并按时间正序返回。"""
+    def read(
+        self,
+        *,
+        start_at: datetime,
+        end_at: datetime,
+        limit: int,
+        include_quotes: bool = False,
+    ) -> PluginMessageBatch:
+        """校验完整归属后读取时间范围内最近的文本/引用消息，并按时间正序返回。"""
 
         tenant_id = require_tenant_id()
         if int(self.context.tenant_id) != tenant_id:
@@ -86,6 +99,7 @@ class PluginMessageReader:
         if str(conversation.chat_type or "").strip().lower() != "group":
             raise PluginMessageAccessError("消息总结只允许读取群聊会话")
 
+        allowed_types = ("text", "quote") if include_quotes else ("text",)
         # 先按时间倒序限制数据库返回量，再在内存中恢复正序。这样大型群聊只读取
         # 指定窗口内最近的有限消息，同时使用主键作为同秒消息的稳定排序依据。
         rows = self.db.scalars(
@@ -94,7 +108,7 @@ class PluginMessageReader:
                 Message.conversation_id == conversation_id,
                 Message.created_at >= normalized_start,
                 Message.created_at < normalized_end,
-                Message.message_type == "text",
+                Message.message_type.in_(allowed_types),
                 func.trim(Message.content) != "",
             )
             .order_by(Message.created_at.desc(), Message.id.desc())
@@ -111,13 +125,68 @@ class PluginMessageReader:
         )
 
 
+def _extract_quote_metadata(message: Message) -> dict[str, Any] | None:
+    """从引用消息正文或原始请求快照提取被引用发送者与原文，避免向插件泄漏原始 XML。"""
+
+    parsed = parse_quote_payload(message.content)
+    if parsed:
+        return parsed
+    raw = str(getattr(message, "raw_request_json", None) or "").strip()
+    if not raw:
+        return None
+    try:
+        snapshot = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(snapshot, dict):
+        return None
+    details = snapshot.get("details") if isinstance(snapshot.get("details"), dict) else {}
+    quote = details.get("quote_payload") or snapshot.get("quote")
+    if isinstance(quote, dict):
+        return quote
+    return parse_quote_payload(snapshot.get("content_xml"))
+
+
+def _format_quote_ref(quote: dict[str, Any]) -> tuple[str | None, str | None]:
+    """整理被引用消息的发送者名称与展示文本，非文本引用退化为标准媒体标签。"""
+
+    quoted_sender = re.sub(r"\s+", " ", str(quote.get("ref_name") or quote.get("sender_name") or "")).strip() or None
+    ref_type = int(quote.get("ref_type") or 0) if str(quote.get("ref_type") or "").isdigit() else 0
+    raw_ref = re.sub(r"\s+", " ", str(quote.get("ref_content") or quote.get("content") or "")).strip()
+    if ref_type in REFER_LABELS:
+        quoted_content = REFER_LABELS[ref_type]
+    elif raw_ref.startswith("<"):
+        quoted_content = "[引用消息]"
+    else:
+        quoted_content = raw_ref or None
+    return quoted_sender, quoted_content
+
+
 def _to_record(message: Message) -> PluginMessageRecord:
     """把数据库消息压缩为业务插件可使用的稳定文本结构。"""
 
+    message_type = str(message.message_type or "text").strip().lower() or "text"
     content = re.sub(r"\s+", " ", str(message.content or "")).strip()
     sender_name = str(message.sender_name or message.sender_id or "").strip()
     if not sender_name:
         sender_name = "机器人" if str(message.direction or "").strip().lower() == "out" else "成员"
+
+    quoted_sender: str | None = None
+    quoted_content: str | None = None
+    if message_type == "quote":
+        quote = _extract_quote_metadata(message)
+        if quote:
+            title = re.sub(r"\s+", " ", str(quote.get("title") or "")).strip()
+            if title:
+                content = title
+            quoted_sender, quoted_content = _format_quote_ref(quote)
+
+    if quoted_content:
+        quote_prefix = f"{quoted_sender}: " if quoted_sender else ""
+        formatted_text = f"{sender_name}: {content} [引用 {quote_prefix}{quoted_content}]"
+    else:
+        formatted_text = f"{sender_name}: {content}"
+
     return PluginMessageRecord(
         message_id=int(message.id),
         created_at=ensure_shanghai_datetime(message.created_at),
@@ -125,7 +194,10 @@ def _to_record(message: Message) -> PluginMessageRecord:
         sender_id=str(message.sender_id).strip() if message.sender_id else None,
         sender_name=sender_name,
         content=content,
-        formatted_text=f"{sender_name}: {content}",
+        formatted_text=formatted_text,
+        message_type=message_type,
+        quoted_sender=quoted_sender,
+        quoted_content=quoted_content,
     )
 
 

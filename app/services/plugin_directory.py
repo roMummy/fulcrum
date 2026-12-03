@@ -52,7 +52,6 @@ DISPLAY_NAME_OVERRIDES = {
     "game_task": "游戏任务",
     "global_news": "全球新闻",
     "group_auto_invite": "自动拉群",
-    "group_virtual": "群虚拟",
     "guess_song": "猜歌",
     "jd_sign_token": "京东签到令牌",
     "lucky_pot": "幸运池",
@@ -979,6 +978,18 @@ class _ModuleFunctionAdapter:
             }
         return handler(db, request)
 
+    def execute_webhook_action(self, db: Session, request: Any) -> Any:
+        """把通用入站 Webhook 请求转给插件显式声明的回调入口；未声明时拒绝执行。"""
+
+        handler = getattr(self._module, "execute_webhook_action", None)
+        if not callable(handler):
+            return {
+                "ok": False,
+                "status": "unsupported",
+                "message": "目录插件未提供 execute_webhook_action 回调入口。",
+            }
+        return handler(db, request)
+
 
 def _build_dispatch_context(channel: Channel, normalized_event: dict[str, Any]) -> PluginDispatchContext:
     conversation = normalized_event.get("conversation") or {}
@@ -1022,9 +1033,12 @@ def effective_plugin_commands(discovered: DiscoveredPlugin, config: Mapping[str,
 
 
 def _canonical_command_context(context: DirectoryPluginContext) -> DirectoryPluginContext:
-    """插件只解析正式业务指令；映射后的正文不会回写事件或消息记录。"""
+    """插件只解析正式业务指令；前导 @ 剥离与指令映射只作用于内存上下文，不回写消息记录。"""
 
-    content = canonical_command_text(context.content, context.binding_config)
+    stripped = _strip_leading_mentions(context.content, mentioned_self=context.mentioned_self)
+    # 仅在剥离后仍有实际业务正文时替换，避免纯 @ 提及消息把正文置空影响 AI/观察类插件。
+    base_content = stripped if stripped.strip() else context.content
+    content = canonical_command_text(base_content, context.binding_config)
     if content == context.content:
         return context
     event = dict(context.normalized_event)
@@ -1039,9 +1053,11 @@ def _dynamic_match_candidate(
     context: DirectoryPluginContext,
 ) -> PluginMatchDecision:
     message_text = context.content.strip()
-    command_name = _extract_command_name(message_text, context.command_prefix)
-    command_hit = _command_matches(candidate.commands, command_name, message_text, context.command_prefix)
-    matched_keyword = _find_keyword(candidate.keywords, message_text)
+    # 协议确认 @ 本账号时，先剥离前导 @昵称 再匹配命令与关键词，避免昵称遮挡指令或误触发关键词。
+    effective_text = _strip_leading_mentions(message_text, mentioned_self=context.mentioned_self).strip()
+    command_name = _extract_command_name(effective_text, context.command_prefix)
+    command_hit = _command_matches(candidate.commands, command_name, effective_text, context.command_prefix)
+    matched_keyword = _find_keyword(candidate.keywords, effective_text)
     mention_ok = (not candidate.require_mention) or context.mentioned_self
 
     debug = {
@@ -2170,6 +2186,35 @@ def _await_if_needed(value: Any, timeout_seconds: float | None) -> Any:
         return asyncio.run(_wait())
     except asyncio.TimeoutError as exc:
         raise PluginExecutionTimeoutError("plugin async execution timed out") from exc
+
+
+# 微信群 @ 提及使用 U+2005（四分之一空格）结束昵称，昵称中可能含空格或 '@'
+# （例如“@水牛@rCodex\u2005 记需求”）。禁止段内出现“空白+@”，防止把后续正文里的另一次 @ 吞掉。
+_WECHAT_LEADING_MENTION_RE = re.compile(r"^@(?![\s\u2005])(?:[^\r\n\u2005\s]|[ \t](?!@))+\u2005[ \t\r\n\u2005]*")
+# 企微、Telegram 或手工输入场景常使用普通空白分隔 @提及 与命令正文。
+_WHITESPACE_LEADING_MENTION_RE = re.compile(r"^@\S+[ \t\r\n]+")
+
+
+def _strip_leading_mentions(message_text: str, *, mentioned_self: bool) -> str:
+    """协议确认已 @ 本账号时，剥离消息开头连续的 @提及 前缀再解析命令。
+
+    仅在 mentioned_self 为真时剥离，避免把“@别人 命令”误判为发给机器人的命令；
+    循环最多剥离 10 个前导提及，兼容同时 @ 多人以及昵称含 '@' 或空格的群昵称。
+    """
+
+    raw = str(message_text or "")
+    remaining = raw.lstrip()
+    if not mentioned_self or not remaining.startswith("@"):
+        return raw
+
+    for _ in range(10):
+        if not remaining.startswith("@"):
+            break
+        match = _WECHAT_LEADING_MENTION_RE.match(remaining) or _WHITESPACE_LEADING_MENTION_RE.match(remaining)
+        if not match:
+            break
+        remaining = remaining[match.end() :]
+    return remaining
 
 
 def _extract_command_name(message_text: str, prefix: str) -> str | None:

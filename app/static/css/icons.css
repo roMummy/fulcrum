@@ -16,6 +16,7 @@
 .btn-icon {
   min-width: 40px;
   padding: 0;
+  border-radius: 50%;
   font-size: 16px;
 }
 .btn-icon.btn-small { min-width: 32px; font-size: 15px; }
@@ -25,7 +26,7 @@
 .btn.is-busy .i { animation: i-spin 0.9s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .btn.is-busy .i { animation: none; opacity: 0.55; } }
 
-/* 页头左侧返回按钮:所有二级页面统一放在标题左边,只显示箭头(文字用 aria-label/title 提示)。 */
+/* 页头左侧返回按钮:统一为圆形 Glisse 液态玻璃按钮,放在标题左边(文字用 aria-label/title 提示)。 */
 .page-back {
   display: inline-flex;
   align-items: center;
@@ -35,14 +36,30 @@
   height: 38px;
   margin-right: 12px;
   color: var(--text-soft);
-  background: #ffffff;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background-color: var(--lg-field-glass);
+  border: 0;
+  border-radius: 50%;
+  --lg-glass: var(--lg-field-glass);
+  --lg-blur: 12px;
+  --lg-saturate: var(--lg-field-saturate);
+  --lg-gain: var(--lg-field-gain);
+  --lg-rim-shine: var(--lg-field-shine);
+  --lg-rim-lit: along;
+  box-shadow:
+    inset 0 0 0 0.5px var(--lg-edge),
+    0 2px 8px var(--lg-drop);
   font-size: 18px;
   text-decoration: none;
-  transition: color 200ms ease, border-color 200ms ease, background-color 200ms ease;
+  transition: color 180ms var(--ease-out), background-color 180ms var(--ease-out);
 }
-.page-back:hover { color: var(--primary-strong); border-color: currentColor; }
+.page-back:hover {
+  color: var(--primary);
+  background-color: var(--lg-field-glass-active);
+}
+.page-back:focus-visible {
+  outline: 2px solid var(--lg-ring);
+  outline-offset: 2px;
+}
 .page-header-lead { display: flex; align-items: center; min-width: 0; }
 
 .i-arrow-left { --i: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22m12 19-7-7 7-7%22/%3E%3Cpath d=%22M19 12H5%22/%3E%3C/svg%3E"); }

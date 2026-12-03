@@ -1,0 +1,42 @@
+{# 群功能主从工作台右栏内嵌的触发回复规则列表片段；同时用于首屏渲染与保存/删除后的局部刷新。 #}
+<div class="tr-panel-bar">
+  <span class="tr-panel-count">共 <strong>{{ rules|length }}</strong> 条规则</span>
+  {% if can_edit %}
+  <button class="btn btn-small" type="button" data-tr-open-form="{{ triggers_url }}/new?panel=1"><span class="i i-plus" aria-hidden="true"></span><span>新建规则</span></button>
+  {% endif %}
+</div>
+<p class="tr-panel-off-tip" data-tr-off-tip{% if feature_on %} hidden{% endif %}>当前「触发回复」总开关未开启，以下规则暂不生效；打开左侧开关后立即启用。</p>
+{% if rules %}
+<div class="tr-inline-list">
+  {% for rule in rules %}
+  <article class="tr-inline-item{% if not rule.enabled %} is-off{% endif %}" data-tr-rule-item>
+    <div class="tr-inline-head">
+      <div class="tr-inline-title">
+        <h4 title="{{ rule.name }}">{{ rule.name }}</h4>
+        {% if rule.mode %}<span class="tr-inline-tag">{{ rule.mode }}</span>{% endif %}
+        {% if rule.cooldown %}<span class="tr-inline-tag">冷却 {{ rule.cooldown }} 秒</span>{% endif %}
+      </div>
+      {% if can_edit %}
+      <div class="tr-inline-actions">
+        <label class="ui-switch ui-switch-small" title="启用或停用这条规则">
+          <input type="checkbox" role="switch" aria-label="启用规则 {{ rule.name }}" data-tr-rule-switch data-autosave-url="{{ triggers_url }}/{{ rule.id }}/toggle"{% if rule.enabled %} checked{% endif %} />
+          <span class="ui-switch-track"></span>
+        </label>
+        <button class="btn btn-secondary btn-small" type="button" data-tr-open-form="{{ triggers_url }}/{{ rule.id }}?panel=1">编辑</button>
+        <button class="pp-link tr-danger" type="button" data-tr-delete-url="{{ triggers_url }}/{{ rule.id }}/delete?panel=1" data-tr-delete-name="{{ rule.name }}">删除</button>
+      </div>
+      {% endif %}
+    </div>
+    <div class="tr-inline-summary">
+      <p class="tr-card-line"><strong>当</strong> {{ rule.trigger }}</p>
+      <p class="tr-card-line"><strong>回复</strong> {{ rule.actions|join('、') }}</p>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="tr-inline-empty">
+  <strong>还没有触发规则</strong>
+  <p>例如：有人拍一拍机器人时回复一句话或发一张图；有人入群时发送欢迎语；有人说关键词时自动回复。点击右上角「新建规则」即可添加。</p>
+</div>
+{% endif %}

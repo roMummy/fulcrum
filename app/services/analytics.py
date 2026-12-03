@@ -65,6 +65,10 @@ def record_message_activity(
     row.message_count += 1
 
 
+# 定时轮询空转状态：插件正常完成巡检但无新事件推送，不计入有效业务调用、不刷新“最近活动”也不写冗余日志。
+NOOP_SCHEDULED_STATUSES = frozenset({"skipped", "idle", "unchanged", "noop"})
+
+
 def record_plugin_execution(db: Session, execution: PluginExecutionLog) -> None:
     """唯一的插件统计写入口：一次结果对应一条日志和一次小时增量。
 
@@ -78,8 +82,8 @@ def record_plugin_execution(db: Session, execution: PluginExecutionLog) -> None:
     execution.status = str(execution.status or 'skipped').strip().lower()
     execution.duration_ms = max(int(execution.duration_ms or 0), 0)
     execution.outbound_count = max(int(execution.outbound_count or 0), 0)
-    # 已真正调用却返回 unsupported 是执行失败；只有明确的 skipped 才是正常跳过。
-    skipped = execution.status == 'skipped'
+    # 已真正调用却返回 unsupported 是执行失败；明确的 skipped/idle/unchanged/noop 属于正常跳过。
+    skipped = execution.status in NOOP_SCHEDULED_STATUSES
     blocked = execution.status == 'blocked'
     succeeded = bool(execution.attempted and execution.ok and not skipped and not blocked)
     failed = bool(not skipped and not blocked and not succeeded and (
@@ -124,9 +128,21 @@ def record_binding_execution_analytics(
     db: Session, binding: BotPlugin, *, context: Any, result: Any = None,
     error: Exception | None = None, duration_ms: int = 0, trigger_source: str,
 ) -> None:
-    """适配手动／定时的最终结果，不在内部消息桥接层再次记录分发调用。"""
+    """适配手动／定时的最终结果，不在内部消息桥接层再次记录分发调用。
 
-    status = ('timeout' if isinstance(error, TimeoutError) else 'error') if error else str(getattr(result, 'status', '') or 'skipped')
+    定时任务空转（ok=True 且返回 skipped/idle/unchanged/noop）不记入命中、正常调用次数与
+    最近活动排序，避免高频巡检类插件虚高刷榜并写入大量空转日志；真实推送与任何失败/超时照常入库。
+    """
+
+    status = ('timeout' if isinstance(error, TimeoutError) else 'error') if error else str(getattr(result, 'status', '') or 'skipped').strip().lower()
+    if (
+        trigger_source == 'scheduled'
+        and error is None
+        and result is not None
+        and bool(getattr(result, 'ok', False))
+        and status in NOOP_SCHEDULED_STATUSES
+    ):
+        return
     summary = str(error if error else getattr(result, 'message', '') or '')[:2000]
     record_plugin_execution(db, PluginExecutionLog(
         tenant_id=int(binding.tenant_id), bot_id=int(binding.bot_id), plugin_id=int(binding.plugin_id),

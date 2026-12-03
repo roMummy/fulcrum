@@ -2,8 +2,11 @@
 
 This is the visual and interaction contract for tenant and platform administration,
 authentication and public pages. Use it with [the shared development contract](../../AGETNS-DEV.md).
-The current design is a compact Soft UI interface: light gray surroundings, white
-surfaces, indigo actions, rounded corners and restrained shadows.
+The current design uses a compact **Glisse-derived Liquid Glass** interface (ported from
+the MIT-licensed Apple iOS 26 / macOS Tahoe Liquid Glass architecture to Jinja2 SSR and
+vanilla CSS/JS): layered atmospheric backdrops, translucent frosted surfaces, optical
+specular rims, capsule controls, automatic Light/Dark mode (`prefers-color-scheme` +
+`data-theme`) and restrained indigo brand accents.
 
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.**
 
@@ -17,34 +20,47 @@ field labels, status/error feedback and warnings for consequential actions.
 | --- | --- |
 | Tenant / platform page | [base.html](../../app/templates/base.html) / [platform_base.html](../../app/templates/platform_base.html) |
 | Authentication | [auth_base.html](../../app/templates/auth_base.html), [_auth_fields.html](../../app/templates/_auth_fields.html) |
+| Public marketing | [marketing_base.html](../../app/templates/marketing_base.html), [marketing_home.html](../../app/templates/marketing_home.html) |
 | Plugin settings | [_plugin_config_form.html](../../app/templates/_plugin_config_form.html) |
 | Group configuration | [_config_card.html](../../app/templates/_config_card.html), [_chatroom_plugin_card.html](../../app/templates/_chatroom_plugin_card.html) |
+| Liquid Glass optical engine | [glisse-engine.js](../../app/static/js/glisse-engine.js) (specular rims, Chromium Snell refraction, spring press, sliding segment indicator, theme manager) |
 | Toasts and dialogs | [toast.js](../../app/static/js/toast.js) (`appToast`), [dialog.js](../../app/static/js/dialog.js) (`appDialog`, `data-confirm-*`) |
 | Switches, selects and pending actions | [switches.js](../../app/static/js/switches.js), [select.js](../../app/static/js/select.js), [action-feedback.js](../../app/static/js/action-feedback.js) |
-| Tokens and component styles | [style.css](../../app/static/css/style.css), [fonts.css](../../app/static/css/fonts.css) |
+| Tokens and component styles | [glisse.css](../../app/static/css/glisse.css), [style.css](../../app/static/css/style.css), [icons.css](../../app/static/css/icons.css), [fonts.css](../../app/static/css/fonts.css) |
 
-Use existing `btn`, `ui-switch`, configuration, table, status and modal classes.
+Use existing `btn`, `ui-switch`, `lg-glass`, configuration, table, status and modal classes.
 Add necessary styles beside their component rules, scoped to that component.
 Do not append permanent override layers, reintroduce old style aliases, add a
 second navigation system or install another UI/chart framework. Browser-native
 `alert`, `confirm` and `prompt` are replaced by the shared dialog controls.
 A settings-only plugin uses the generated form rather than a separate page.
 
+### Three-tier Liquid Glass hierarchy
+
+- **L1 Optical Glass (`.lg-glass` + `glisse-engine.js`)**: Floating topbar capsules, popovers, dropdown menus, native `<dialog>` modals/alerts, floating toasts, circular icon controls and marketing hero lenses. Receives Canvas specular rim maps (`--lg-rim`), Chromium live-backdrop Snell refraction with chromatic dispersion (`--lg-filter`), and damped-spring press feedback (`--lg-x`/`--lg-y`).
+- **L2 Frosted Surface (`.page-section`, `.panel`, `.metric-band`, `.plugin-card`, `.gf-card`)**: Translucent `--lg-surface` frost (`blur(16–18px) saturate(1.45)`) with hairline borders and top specular highlight. Stays still while reading; never stacks heavy glass inside glass (`[data-within]` flattens nested controls automatically).
+- **L3 High-Legibility Content**: Dense tables, code blocks, logs (dark monospace canvas) and scannable graphics. **QR codes, payment codes and CAPTCHA images MUST preserve solid `#ffffff` backgrounds and exact aspect ratios in both Light and Dark modes.**
+
 ## Visual values
 
-Reference CSS variables instead of copying literal values into new styles.
+Reference `--lg-*` and bridged Fulcrum CSS variables instead of copying literal colors into new styles.
 
-| Role | Current tokens / values |
+| Role | Light / Dark tokens (`glisse.css`) |
 | --- | --- |
-| Page / main surface | `--bg` `#f5f6fa` / `--surface` `#ffffff` |
-| Inputs / secondary surfaces | `--surface-soft` `#f8fafc` / `--surface-muted` `#f1f5f9` |
-| Heading / body / supporting text | `--text` `#1f2937` / `--text-soft` `#475569` / `--muted` `#5b677a` |
-| Brand / primary action / selection | `--primary` `#6366f1` / `--primary-strong` `#5154c9` / `--primary-soft` `#eeefff` |
-| Borders | `--border` `#e5eaf3` / `--border-strong` `#cbd5e1` |
-| Status | `--success` `#18745e`, `--info` `#496ba8`, `--warning` `#a66416`, `--danger` `#bd4260`, with their soft backgrounds |
-| Surface / control / compact radii | `--radius-lg` 20px / `--radius-md` 16px / `--radius-sm` 10px |
-| Elevation / motion / focus | `--shadow-card`, `--shadow-soft`, `--ease-out` `cubic-bezier(0.22, 1, 0.36, 1)`, `--focus` |
+| Ambient canvas & backdrop | `.lg-ambient-backdrop[data-glisse-backdrop]` over `--bg` (`#eef2fa` light / `#0c101b` dark) |
+| L1 / L2 translucent glass | `--lg-glass`, `--lg-surface`, `--lg-surface-elevated`, `--lg-field-glass`, `--lg-within` |
+| Heading / body / supporting text | `--text` (`#162033` / `#f1f5ff`), `--text-soft`, `--muted` (`--lg-muted`) |
+| Brand / primary action / switch on | `--lg-fill` / `--primary` (`#5558ee` / `#7c82ff`), `--lg-on` (`#34c759` / `#30d158`), `--lg-destructive` (`#dc354b` / `#ff4f64`) |
+| Hairline borders & specular rims | `--border` / `--lg-edge`, `--border-strong`, `--lg-surface-edge`, `--lg-rim-shine` |
+| Status | `--success`, `--info`, `--warning`, `--danger` with translucent `-soft` surfaces calibrated for both themes |
+| Surface / control / pill radii | `--radius-xl` 26px / `--radius-lg` 22px / `--radius-md` 16px / `--radius-sm` 12px / `999px` capsules |
+| Elevation / motion / focus | `--shadow-card`, `--shadow-soft`, `--ease-out` `cubic-bezier(0.22, 1, 0.36, 1)`, `--lg-ring` |
 | Admin content width | `--content-width` 1600px; desktop side padding 24px |
+
+Appearance follows `prefers-color-scheme` by default and supports explicit switching via
+`data-theme="light" | "dark"` persisted in `localStorage("fulcrum-theme")` with a pre-paint
+inline script in `<head>`. Under `prefers-reduced-transparency: reduce` and
+`prefers-contrast: more`, glass degrades automatically to solid opaque surfaces with high-contrast outlines.
 
 Use the self-hosted Albert Sans / Noto Sans SC fonts. Chinese body weight is 400;
 headings use 600–680 with `-0.02em` tracking. Prefer `tabular-nums` for comparable numbers. Do not fetch
@@ -72,9 +88,9 @@ with active/focus/disabled states and no layout shift. Respect reduced motion.
 - Prefer 16–20px section gaps and 18–20px surface padding. Form fields use
   14–16px gaps and 6px between label and input. Public sections may use about
   64px spacing; public content width is 1200px and the auth shell about 1040px.
-- Keep the 64px top bar with a prominent brand wordmark (`700`), one page `h1` without decorative eyebrow/kicker prefixes, nearby primary action or plain `.page-meta`, and about 20px before the content.
-  Secondary navigation uses a compact segmented strip (`.section-tabs`) that wraps naturally without horizontal scrolling. Platform and tenant navigation retain their distinct responsibilities.
-- Public marketing, pricing, developer documentation, and secondary console surfaces share the same hairline-framed (`1px solid var(--border)`) Soft UI geometry, `>= 13px` above-the-fold typography, and `140ms–200ms` `--ease-out` interactive transitions.
+- Keep the floating glass top bar (`min-height: 58px` capsule with a prominent brand wordmark `700`, theme toggle button and account menu), one page `h1` without decorative eyebrow/kicker prefixes, nearby primary action or plain `.page-meta`, and about 20px before the content.
+  Secondary navigation uses a capsule segmented control (`.section-tabs`) with a spring-gliding indicator that wraps naturally without horizontal scrolling. Platform and tenant navigation retain their distinct responsibilities.
+- Public marketing, pricing, developer documentation, and secondary console surfaces share the same Glisse Liquid Glass geometry, `>= 13px` above-the-fold typography, Light/Dark token parity, and `140ms–200ms` `--ease-out` interactive transitions.
 - Use plain typographic metadata (`.page-meta`, `.section-meta`, `.ranking-value`)
   for counts, time windows and ranking metrics instead of decorative `chip-outline`
   capsules; reserve `chip-*` and `badge-*` for genuine semantic status cells or controls.
@@ -87,6 +103,13 @@ with active/focus/disabled states and no layout shift. Respect reduced motion.
   text and configuration entry; retain actionable warnings. Long configuration
   fields take a row; short values fit their content. Each label and field share
   one grid cell.
+- Group feature and group plugin configuration pages use a master-detail split
+  workbench (`.gf-workbench`) on desktop (`>= 1024px`): a standalone segmented
+  mode bar at the top, a single hairline-divided equal-height list rail on the
+  left (with inline summary meta and vertically aligned switches), and a focused
+  detail panel on the right holding form controls and nested ledgers. Under
+  `1024px`, the workbench collapses into a mutually exclusive single-column
+  accordion.
 - Use a single 1px-bordered raised surface per section, and group top-level KPIs in
   a unified hairline-divided `.metric-band`. Grid items must shrink and stretch
   naturally; avoid nested raised cards, fixed-height clipping and oversized empty

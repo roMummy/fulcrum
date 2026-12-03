@@ -1,0 +1,654 @@
+/*
+ * Fulcrum Glisse Liquid Glass 令牌、光学材质与双主题基础设施。
+ *
+ * 忠实移植自 0kzh/glisse（MIT）的 Apple iOS 26 / macOS Tahoe Liquid Glass 视觉体系，
+ * 并通过语义令牌桥接 Fulcrum 既有的全站 CSS 变量（--bg / --surface / --text / --primary 等），
+ * 使企业工作台、平台管理后台、认证页与公开官网全部平滑支持：
+ *   1. L1 光学玻璃（实时折射 + Canvas 边缘高光 + 指针按压光斑）；
+ *   2. L2 轻磨砂业务面（毛玻璃半透 + 顶沿高光描边 + 低噪点静止排版）；
+ *   3. L3 高可读数据区与实体保护面（二维码、收款码、验证码始终保持纯白底）；
+ *   4. 跟随系统的深浅双模 + data-theme="light" | "dark" 显式切换；
+ *   5. 完整内置的无障碍偏好降级（reduced-transparency / contrast:more / reduced-motion / forced-colors）。
+ */
+
+/* ==========================================================================
+ * 1. 浅色主题令牌（默认与显式 data-theme="light"）
+ * ========================================================================== */
+:where(:root, [data-theme="light"]) {
+  color-scheme: light;
+
+  /* Glisse 核心光学与材质变量 */
+  --lg-foreground: rgb(15 23 42 / 0.92);
+  --lg-muted: rgb(62 72 92 / 0.72);
+  --lg-glass: rgb(255 255 255 / 0.66);
+  --lg-sidebar-glass: rgb(236 240 249 / 0.70);
+  --lg-glass-active: rgb(238 242 251 / 0.88);
+  --lg-glass-clear: rgb(255 255 255 / 0.20);
+  --lg-glass-clear-active: rgb(255 255 255 / 0.36);
+  --lg-surface: rgb(255 255 255 / 0.78);
+  --lg-surface-elevated: rgb(255 255 255 / 0.90);
+  --lg-edge: rgb(15 23 42 / 0.085);
+  --lg-surface-edge: rgb(255 255 255 / 0.85);
+  --lg-drop: rgb(20 30 58 / 0.06);
+  --lg-shadow: rgb(22 30 58 / 0.14);
+  --lg-highlight: rgb(60 70 94 / 0.08);
+  --lg-hover: rgb(15 23 42 / 0.045);
+  --lg-selection: rgb(85 88 238 / 0.12);
+  --lg-separator: rgb(60 70 94 / 0.14);
+
+  /* Field Glass（按钮、输入框、下拉框、胶囊工具栏共用的 macOS 质感） */
+  --lg-field-glass: rgb(255 255 255 / 0.62);
+  --lg-field-glass-active: rgb(241 244 252 / 0.88);
+  --lg-field-saturate: 1.85;
+  --lg-field-gain: 1.02;
+  --lg-field-shine: 0.52;
+  --lg-field-outline: rgb(15 23 42 / 0.08);
+  --lg-field-shade: rgb(15 23 42 / 0.06);
+  --lg-field-inner: rgb(15 23 42 / 0.02);
+  --lg-placeholder: rgb(71 85 105 / 0.62);
+
+  /* 控件强调色与轨道（延续 Fulcrum 品牌靛紫并融入 iOS 26 语义色） */
+  --lg-fill: #5558ee;
+  --lg-fill-strong: #4346d4;
+  --lg-on: #34c759;
+  --lg-destructive: #dc354b;
+  --lg-track: rgb(71 85 105 / 0.28);
+  --lg-rail: rgb(15 23 42 / 0.10);
+  --lg-segment-track: rgb(118 124 148 / 0.14);
+  --lg-segment-thumb: rgb(255 255 255 / 0.95);
+  --lg-within: rgb(15 23 42 / 0.05);
+  --lg-within-active: rgb(15 23 42 / 0.095);
+  --lg-dialog-action: rgb(15 23 42 / 0.08);
+  --lg-dialog-action-active: rgb(15 23 42 / 0.14);
+  --lg-ring: rgb(85 88 238 / 0.50);
+  --lg-rim-shine: 0.36;
+  --lg-glass-dispersion: 0.6;
+  --lg-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+
+  /* Fulcrum 全站语义令牌桥接（浅色） */
+  --bg: #eef2fa;
+  --bg-soft: rgb(255 255 255 / 0.66);
+  --bg-cool: #e5ebf7;
+  --surface: var(--lg-surface);
+  --surface-strong: var(--lg-surface-elevated);
+  --surface-soft: rgb(246 248 254 / 0.78);
+  --surface-muted: rgb(232 238 250 / 0.72);
+  --text: #162033;
+  --text-soft: #3c485e;
+  --muted: #56637a;
+  --signal: var(--lg-fill);
+  --border: rgb(20 32 64 / 0.095);
+  --border-strong: rgb(20 32 64 / 0.18);
+  --primary: var(--lg-fill);
+  --primary-strong: var(--lg-fill-strong);
+  --primary-soft: rgb(85 88 238 / 0.11);
+  --secondary: rgb(59 114 214 / 0.11);
+  --secondary-text: #2f5ca8;
+  --success: #146c54;
+  --success-soft: rgb(20 158 118 / 0.13);
+  --warning: #9a5a0d;
+  --warning-soft: rgb(224 148 22 / 0.15);
+  --danger: #c42d46;
+  --danger-soft: rgb(220 53 75 / 0.11);
+  --info: #2f5ca8;
+  --info-soft: rgb(59 114 214 / 0.12);
+  --focus: rgb(85 88 238 / 0.20);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --shadow-card:
+    0 1px 2px rgb(15 23 42 / 0.04),
+    0 10px 28px -8px rgb(46 58 110 / 0.09),
+    inset 0 1px 0 var(--lg-surface-edge);
+  --shadow-soft:
+    0 20px 48px -12px rgb(18 28 58 / 0.18),
+    0 4px 12px -2px rgb(18 28 58 / 0.08),
+    inset 0 1px 0 var(--lg-surface-edge);
+  --radius-xl: 26px;
+  --radius-lg: 22px;
+  --radius-md: 16px;
+  --radius-sm: 12px;
+}
+
+/* ==========================================================================
+ * 2. 深色主题令牌（显式 data-theme="dark" 与跟随系统 prefers-color-scheme）
+ * ========================================================================== */
+:where([data-theme="dark"]) {
+  color-scheme: dark;
+
+  --lg-foreground: rgb(244 247 255 / 0.94);
+  --lg-muted: rgb(198 210 232 / 0.68);
+  --lg-glass: rgb(28 33 48 / 0.64);
+  --lg-sidebar-glass: rgb(20 24 36 / 0.72);
+  --lg-glass-active: rgb(52 60 82 / 0.76);
+  --lg-glass-clear: rgb(255 255 255 / 0.11);
+  --lg-glass-clear-active: rgb(255 255 255 / 0.22);
+  --lg-surface: rgb(22 27 40 / 0.74);
+  --lg-surface-elevated: rgb(28 34 50 / 0.88);
+  --lg-edge: rgb(255 255 255 / 0.11);
+  --lg-surface-edge: rgb(255 255 255 / 0.14);
+  --lg-drop: rgb(0 0 0 / 0.28);
+  --lg-shadow: rgb(0 0 0 / 0.52);
+  --lg-highlight: rgb(226 234 255 / 0.10);
+  --lg-hover: rgb(255 255 255 / 0.065);
+  --lg-selection: rgb(124 134 255 / 0.22);
+  --lg-separator: rgb(226 234 255 / 0.14);
+
+  --lg-field-glass: rgb(64 72 96 / 0.42);
+  --lg-field-glass-active: rgb(92 102 132 / 0.52);
+  --lg-field-saturate: 1.72;
+  --lg-field-gain: 1.1;
+  --lg-field-shine: 0.26;
+  --lg-field-outline: rgb(0 0 0 / 0.30);
+  --lg-field-shade: rgb(0 0 0 / 0.24);
+  --lg-field-inner: transparent;
+  --lg-placeholder: rgb(203 213 225 / 0.56);
+
+  --lg-fill: #5e64f5;
+  --lg-fill-strong: #4e54e6;
+  --lg-on: #30d158;
+  --lg-destructive: #ff4f64;
+  --lg-track: rgb(203 213 225 / 0.26);
+  --lg-rail: rgb(255 255 255 / 0.12);
+  --lg-segment-track: rgb(255 255 255 / 0.08);
+  --lg-segment-thumb: rgb(255 255 255 / 0.18);
+  --lg-within: rgb(255 255 255 / 0.075);
+  --lg-within-active: rgb(255 255 255 / 0.14);
+  --lg-dialog-action: rgb(255 255 255 / 0.13);
+  --lg-dialog-action-active: rgb(255 255 255 / 0.22);
+  --lg-ring: rgb(134 142 255 / 0.62);
+  --lg-rim-shine: 0.18;
+
+  /* Fulcrum 全站语义令牌桥接（深色高对比度校准：正文链接提亮至 6:1+，按钮底色保持白字高对比） */
+  --bg: #0c101b;
+  --bg-soft: rgb(18 23 36 / 0.72);
+  --bg-cool: #131929;
+  --surface: var(--lg-surface);
+  --surface-strong: var(--lg-surface-elevated);
+  --surface-soft: rgb(255 255 255 / 0.055);
+  --surface-muted: rgb(255 255 255 / 0.09);
+  --text: #f1f5ff;
+  --text-soft: #cbd5e8;
+  --muted: #9aa8c4;
+  --signal: #9298ff;
+  --border: rgb(255 255 255 / 0.11);
+  --border-strong: rgb(255 255 255 / 0.22);
+  --primary: #8e94ff;
+  --primary-strong: #848aff;
+  --primary-soft: rgb(124 130 255 / 0.18);
+  --secondary: rgb(96 165 250 / 0.16);
+  --secondary-text: #93c5fd;
+  --success: #4ade9a;
+  --success-soft: rgb(52 211 153 / 0.16);
+  --warning: #fbbf24;
+  --warning-soft: rgb(251 191 36 / 0.16);
+  --danger: #fb7185;
+  --danger-soft: rgb(251 113 133 / 0.17);
+  --info: #93c5fd;
+  --info-soft: rgb(96 165 250 / 0.16);
+  --focus: rgb(124 130 255 / 0.28);
+  --shadow-card:
+    0 2px 6px rgb(0 0 0 / 0.24),
+    0 14px 36px -10px rgb(0 0 0 / 0.42),
+    inset 0 1px 0 var(--lg-surface-edge);
+  --shadow-soft:
+    0 24px 56px -12px rgb(0 0 0 / 0.62),
+    0 4px 14px rgb(0 0 0 / 0.36),
+    inset 0 1px 0 var(--lg-surface-edge);
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"])) {
+    color-scheme: dark;
+
+    --lg-foreground: rgb(244 247 255 / 0.94);
+    --lg-muted: rgb(198 210 232 / 0.68);
+    --lg-glass: rgb(28 33 48 / 0.64);
+    --lg-sidebar-glass: rgb(20 24 36 / 0.72);
+    --lg-glass-active: rgb(52 60 82 / 0.76);
+    --lg-glass-clear: rgb(255 255 255 / 0.11);
+    --lg-glass-clear-active: rgb(255 255 255 / 0.22);
+    --lg-surface: rgb(22 27 40 / 0.74);
+    --lg-surface-elevated: rgb(28 34 50 / 0.88);
+    --lg-edge: rgb(255 255 255 / 0.11);
+    --lg-surface-edge: rgb(255 255 255 / 0.14);
+    --lg-drop: rgb(0 0 0 / 0.28);
+    --lg-shadow: rgb(0 0 0 / 0.52);
+    --lg-highlight: rgb(226 234 255 / 0.10);
+    --lg-hover: rgb(255 255 255 / 0.065);
+    --lg-selection: rgb(124 134 255 / 0.22);
+    --lg-separator: rgb(226 234 255 / 0.14);
+
+    --lg-field-glass: rgb(64 72 96 / 0.42);
+    --lg-field-glass-active: rgb(92 102 132 / 0.52);
+    --lg-field-saturate: 1.72;
+    --lg-field-gain: 1.1;
+    --lg-field-shine: 0.26;
+    --lg-field-outline: rgb(0 0 0 / 0.30);
+    --lg-field-shade: rgb(0 0 0 / 0.24);
+    --lg-field-inner: transparent;
+    --lg-placeholder: rgb(203 213 225 / 0.56);
+
+    --lg-fill: #5e64f5;
+    --lg-fill-strong: #4e54e6;
+    --lg-on: #30d158;
+    --lg-destructive: #ff4f64;
+    --lg-track: rgb(203 213 225 / 0.26);
+    --lg-rail: rgb(255 255 255 / 0.12);
+    --lg-segment-track: rgb(255 255 255 / 0.08);
+    --lg-segment-thumb: rgb(255 255 255 / 0.18);
+    --lg-within: rgb(255 255 255 / 0.075);
+    --lg-within-active: rgb(255 255 255 / 0.14);
+    --lg-dialog-action: rgb(255 255 255 / 0.13);
+    --lg-dialog-action-active: rgb(255 255 255 / 0.22);
+    --lg-ring: rgb(134 142 255 / 0.62);
+    --lg-rim-shine: 0.18;
+
+    --bg: #0c101b;
+    --bg-soft: rgb(18 23 36 / 0.72);
+    --bg-cool: #131929;
+    --surface: var(--lg-surface);
+    --surface-strong: var(--lg-surface-elevated);
+    --surface-soft: rgb(255 255 255 / 0.055);
+    --surface-muted: rgb(255 255 255 / 0.09);
+    --text: #f1f5ff;
+    --text-soft: #cbd5e8;
+    --muted: #9aa8c4;
+    --signal: #9298ff;
+    --border: rgb(255 255 255 / 0.11);
+    --border-strong: rgb(255 255 255 / 0.22);
+    --primary: #8e94ff;
+    --primary-strong: #848aff;
+    --primary-soft: rgb(124 130 255 / 0.18);
+    --secondary: rgb(96 165 250 / 0.16);
+    --secondary-text: #93c5fd;
+    --success: #4ade9a;
+    --success-soft: rgb(52 211 153 / 0.16);
+    --warning: #fbbf24;
+    --warning-soft: rgb(251 191 36 / 0.16);
+    --danger: #fb7185;
+    --danger-soft: rgb(251 113 133 / 0.17);
+    --info: #93c5fd;
+    --info-soft: rgb(96 165 250 / 0.16);
+    --focus: rgb(124 130 255 / 0.28);
+    --shadow-card:
+      0 2px 6px rgb(0 0 0 / 0.24),
+      0 14px 36px -10px rgb(0 0 0 / 0.42),
+      inset 0 1px 0 var(--lg-surface-edge);
+    --shadow-soft:
+      0 24px 56px -12px rgb(0 0 0 / 0.62),
+      0 4px 14px rgb(0 0 0 / 0.36),
+      inset 0 1px 0 var(--lg-surface-edge);
+  }
+}
+
+/* ==========================================================================
+ * 3. 环境光氛围背景层（遵循 Glisse 核心原则：玻璃背后必须有光色层次）
+ * ========================================================================== */
+.lg-ambient-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(62% 54% at 12% 4%, rgb(99 102 241 / 0.18), transparent 68%),
+    radial-gradient(56% 52% at 88% 8%, rgb(56 189 248 / 0.17), transparent 65%),
+    radial-gradient(52% 48% at 76% 90%, rgb(168 85 247 / 0.13), transparent 70%),
+    radial-gradient(48% 44% at 16% 88%, rgb(45 212 191 / 0.11), transparent 68%);
+}
+
+/* 平台管理后台使用更克制的青紫星云色调，一眼区分租户工作台。 */
+.app-shell-platform .lg-ambient-backdrop {
+  background-image:
+    radial-gradient(60% 52% at 14% 4%, rgb(124 58 237 / 0.19), transparent 68%),
+    radial-gradient(54% 50% at 88% 10%, rgb(79 70 229 / 0.17), transparent 66%),
+    radial-gradient(50% 46% at 80% 92%, rgb(14 165 233 / 0.13), transparent 70%),
+    radial-gradient(46% 42% at 12% 86%, rgb(99 102 241 / 0.12), transparent 68%);
+}
+
+/* 认证页与公开官网光域略微抬高饱和度，让悬浮玻璃卡与 Hero 棱镜折射更通透。 */
+.access-page .lg-ambient-backdrop,
+.marketing-body .lg-ambient-backdrop {
+  background-image:
+    radial-gradient(64% 56% at 16% 6%, rgb(99 102 241 / 0.25), transparent 66%),
+    radial-gradient(58% 54% at 86% 12%, rgb(56 189 248 / 0.22), transparent 64%),
+    radial-gradient(54% 50% at 72% 84%, rgb(236 72 153 / 0.14), transparent 68%),
+    radial-gradient(46% 44% at 22% 86%, rgb(45 212 191 / 0.14), transparent 66%);
+}
+
+[data-theme="dark"] .lg-ambient-backdrop {
+  background-image:
+    radial-gradient(62% 52% at 14% 4%, rgb(99 102 241 / 0.28), transparent 66%),
+    radial-gradient(58% 50% at 88% 10%, rgb(14 165 233 / 0.22), transparent 64%),
+    radial-gradient(50% 48% at 78% 92%, rgb(139 92 246 / 0.20), transparent 70%),
+    radial-gradient(44% 40% at 12% 88%, rgb(20 184 166 / 0.14), transparent 68%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .lg-ambient-backdrop {
+    background-image:
+      radial-gradient(62% 52% at 14% 4%, rgb(99 102 241 / 0.28), transparent 66%),
+      radial-gradient(58% 50% at 88% 10%, rgb(14 165 233 / 0.22), transparent 64%),
+      radial-gradient(50% 48% at 78% 92%, rgb(139 92 246 / 0.20), transparent 70%),
+      radial-gradient(44% 40% at 12% 88%, rgb(20 184 166 / 0.14), transparent 68%);
+  }
+}
+
+/* ==========================================================================
+ * 4. 核心 Liquid Glass 原语（.lg-glass 与嵌套玻璃规则 [data-within]）
+ * ========================================================================== */
+.lg-glass {
+  position: relative;
+  background-color: var(--lg-glass);
+  background-image: var(--lg-rim, none);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  --lg-finish: brightness(var(--lg-gain, 1)) saturate(var(--lg-saturate, 1.55));
+  -webkit-backdrop-filter: blur(var(--lg-blur, 14px)) var(--lg-filter, var(--lg-finish));
+  backdrop-filter: blur(var(--lg-blur, 14px)) var(--lg-filter, var(--lg-finish));
+  box-shadow:
+    inset 0 0 0 0.5px var(--lg-edge),
+    0 2px 10px var(--lg-drop);
+}
+
+/* 由 glisse-engine.js 绘制了高光边缘贴图时，取消外加 inset 细线以免盖住 1.22px 亮边。 */
+.lg-glass[data-rim] {
+  box-shadow: 0 2px 10px var(--lg-drop);
+}
+
+/* 按压指针光斑：由 --lg-x / --lg-y 实时定位。 */
+.lg-glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    circle 180px at var(--lg-x, 50%) var(--lg-y, 50%),
+    rgb(255 255 255 / 0.22),
+    rgb(255 255 255 / 0.06) 55%,
+    transparent
+  );
+  opacity: 0;
+  transition: opacity 220ms ease-in-out;
+}
+
+.lg-glass[data-pressed]::after {
+  opacity: 1;
+  transition-duration: 0s;
+}
+
+.lg-glass[data-variant="regular"] {
+  --lg-blur: 18px;
+}
+
+.lg-glass[data-variant="clear"] {
+  --lg-blur: 2px;
+  background-color: var(--lg-glass-clear);
+}
+
+/* Glass-on-Glass：嵌套在磨砂面板里的玻璃控件关闭重复 backdrop-filter，改为清透叠加层。 */
+.lg-glass[data-within] {
+  --lg-glass: var(--lg-within);
+  --lg-glass-active: var(--lg-within-active);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* ==========================================================================
+ * 5. 主题切换按钮、分段滑块指示条与 Apple 8 辐条加载器
+ * ========================================================================== */
+.theme-toggle-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--text-soft);
+  background-color: var(--lg-field-glass);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  --lg-glass: var(--lg-field-glass);
+  --lg-blur: 10px;
+  --lg-saturate: var(--lg-field-saturate);
+  --lg-gain: var(--lg-field-gain);
+  --lg-rim-shine: var(--lg-field-shine);
+  --lg-rim-lit: along;
+  box-shadow:
+    inset 0 0 0 0.5px var(--lg-edge),
+    0 1px 4px var(--lg-drop);
+  transition: color 160ms var(--ease-out), background-color 160ms var(--ease-out);
+}
+
+.theme-toggle-btn:hover {
+  color: var(--text);
+  background-color: var(--lg-field-glass-active);
+}
+
+.theme-toggle-btn:focus-visible {
+  outline: 2px solid var(--lg-ring);
+  outline-offset: 2px;
+}
+
+.theme-toggle-btn svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.theme-toggle-btn .theme-icon-sun {
+  display: none;
+}
+
+.theme-toggle-btn .theme-icon-moon {
+  display: block;
+}
+
+[data-theme="dark"] .theme-toggle-btn .theme-icon-sun {
+  display: block;
+}
+
+[data-theme="dark"] .theme-toggle-btn .theme-icon-moon {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-toggle-btn .theme-icon-sun {
+    display: block;
+  }
+  :root:not([data-theme="light"]) .theme-toggle-btn .theme-icon-moon {
+    display: none;
+  }
+}
+
+/* 顶部操作区把主题切换与账号入口收拢在一起，保持对齐与呼吸感。 */
+.app-topbar-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 分段导航与模式切换滑动液态药丸指示器 */
+.lg-seg-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: 999px;
+  background: var(--lg-segment-thumb);
+  box-shadow:
+    0 1px 4px rgb(15 23 42 / 0.11),
+    0 0 0 0.5px var(--lg-edge),
+    inset 0 1px 0 var(--lg-surface-edge);
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease;
+  will-change: transform, width;
+}
+
+[data-theme="dark"] .lg-seg-indicator {
+  box-shadow:
+    0 2px 8px rgb(0 0 0 / 0.28),
+    inset 0 0.5px 0 rgb(255 255 255 / 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .lg-seg-indicator {
+    box-shadow:
+      0 2px 8px rgb(0 0 0 / 0.28),
+      inset 0 0.5px 0 rgb(255 255 255 / 0.22);
+  }
+}
+
+/* ==========================================================================
+ * 5.5 Glisse 玻璃复选框（覆盖全站可见标准 checkbox，避开开关与隐藏原生控件）
+ * ========================================================================== */
+input[type="checkbox"]:where(:not([role="switch"]):not(.app-nav-toggle)) {
+  flex: none;
+  box-sizing: border-box;
+  width: 19px;
+  height: 19px;
+  min-height: 19px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--lg-rail) center / 100% no-repeat;
+  box-shadow:
+    inset 0 0 0 0.5px var(--lg-edge),
+    0 0 0 0.5px var(--lg-field-outline);
+  vertical-align: middle;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease, scale 120ms ease, box-shadow 140ms ease;
+}
+
+/* 平台插件弹窗内部自绘 .pp-check 仍使用其隐藏原生复选框，避免重叠绘制。 */
+.pp-pick-row input[type="checkbox"],
+.pp-pick-row input[type="checkbox"]:is(:checked, :indeterminate) {
+  appearance: auto;
+  -webkit-appearance: auto;
+  background: transparent;
+  box-shadow: none;
+}
+
+input[type="checkbox"]:where(:not([role="switch"]):not(.app-nav-toggle)):active:not(:disabled) {
+  scale: 0.92;
+}
+
+input[type="checkbox"]:where(:not([role="switch"]):not(.app-nav-toggle)):is(:checked, :indeterminate) {
+  background-color: var(--lg-fill);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28);
+}
+
+input[type="checkbox"]:where(:not([role="switch"]):not(.app-nav-toggle)):checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='white' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5.5 10.5 3 3 6-7'/%3E%3C/svg%3E");
+}
+
+input[type="checkbox"]:where(:not([role="switch"]):not(.app-nav-toggle)):indeterminate {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='white' stroke-width='2.3' stroke-linecap='round'%3E%3Cpath d='M5.5 10h9'/%3E%3C/svg%3E");
+}
+
+input[type="checkbox"]:where(:not([role="switch"]):not(.app-nav-toggle)):disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+input[type="checkbox"]:where(:not([role="switch"]):not(.app-nav-toggle)):focus-visible {
+  outline: 2px solid var(--lg-ring);
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+ * 6. iOS 防缩放与全站无障碍偏好自动降级（直接对齐 Glisse 规范）
+ * ========================================================================== */
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: max(16px, 1em);
+  }
+}
+
+/* 降低透明度或高对比度偏好下，玻璃自动退化为实体不透明表面与清晰描边。 */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .lg-ambient-backdrop {
+    background-image: none !important;
+  }
+
+  .lg-glass,
+  .page-section,
+  .panel,
+  .work-surface,
+  .editor-surface,
+  .metric-band,
+  .gf-card,
+  .gf-mode-bar,
+  .gf-workbench > .gf-card > .gf-collapse,
+  .wechat-context-menu,
+  .app-topbar-inner,
+  .marketing-header-inner,
+  .nav-popover,
+  .ui-select-panel,
+  .app-modal-card,
+  .app-dialog-card,
+  .app-toast,
+  .access-layout {
+    background-color: var(--bg-cool) !important;
+    background-image: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .ui-switch .lg-switch-thumb {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .ui-switch .lg-thumb-face {
+    opacity: 1 !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .lg-glass,
+  .page-section,
+  .panel,
+  .metric-band,
+  .app-modal-card,
+  .app-dialog-card {
+    outline: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+    outline-offset: -1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-glass::after,
+  .lg-seg-indicator,
+  .ui-switch-track,
+  .ui-switch-track::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .ui-switch,
+  .section-tabs,
+  .chatroom-tabs,
+  .gf-mode-list {
+    forced-color-adjust: none;
+    outline: 1px solid ButtonText;
+  }
+}

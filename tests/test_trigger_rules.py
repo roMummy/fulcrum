@@ -449,3 +449,47 @@ def test_permissions_and_csrf(pages) -> None:
     client.cookies.clear()
     assert client.get(base).status_code in (303, 401)
     assert client.get("/channels/999/chatrooms/999/triggers").status_code in (303, 401, 404)
+
+
+def test_inline_panel_endpoints_manage_rules_without_leaving_features_tab(pages) -> None:
+    """群功能工作台右栏通过 ?panel=1 原地查看、新建、校验回显、编辑与删除触发规则。"""
+
+    client, ids, room_id, base = pages
+    csrf = _login(client, "admin")
+    features_url = f"/channels/{ids['channel_id']}/chatrooms/{room_id}?tab=features"
+
+    # 群功能页首屏直接内嵌触发回复右栏面板，不再放左栏独立跳页按钮
+    features_html = client.get(features_url).text
+    assert 'data-tr-panel' in features_html and '还没有触发规则' in features_html
+    assert '0 条' in features_html and 'trigger-rules.js' in features_html
+
+    # 异步加载新建表单片段（不含完整页壳）
+    new_frag = client.get(base + "/new?panel=1", headers={"X-Requested-With": "fetch"})
+    assert new_frag.status_code == 200 and 'data-tr-inline-form' in new_frag.text and '<html' not in new_frag.text
+
+    # 422 校验失败时原位返回内嵌表单片段并保留已填字段
+    bad = client.post(base + "?panel=1", data=_form(csrf_token=csrf, name="坏规则", a0__text__content=""), headers={"X-Requested-With": "fetch"})
+    assert bad.status_code == 422 and 'data-tr-inline-form' in bad.text and '请填写「回复内容」' in bad.text and 'value="坏规则"' in bad.text
+
+    # 保存成功返回 JSON 含最新列表片段与规则计数
+    created = client.post(base + "?panel=1", data=_form(csrf_token=csrf, name="右栏新建规则"), headers={"X-Requested-With": "fetch"})
+    assert created.status_code == 200
+    payload = created.json()
+    assert payload["ok"] is True and payload["count"] == 1 and "右栏新建规则" in payload["html"]
+
+    with ids["factory"]() as db:
+        (rule,) = db.scalars(select(GroupTriggerRule)).all()
+        rule_id = int(rule.id)
+
+    # 加载编辑片段并保存修改
+    edit_frag = client.get(f"{base}/{rule_id}?panel=1", headers={"X-Requested-With": "fetch"})
+    assert edit_frag.status_code == 200 and '右栏新建规则' in edit_frag.text and '<html' not in edit_frag.text
+
+    updated = client.post(f"{base}/{rule_id}?panel=1", data=_form(csrf_token=csrf, name="右栏已改规则"), headers={"X-Requested-With": "fetch"})
+    assert updated.status_code == 200 and updated.json()["count"] == 1 and "右栏已改规则" in updated.json()["html"]
+
+    # 异步删除返回 JSON 含空态列表与计数 0
+    deleted = client.post(f"{base}/{rule_id}/delete?panel=1", data={"csrf_token": csrf}, headers={"X-Requested-With": "fetch"})
+    assert deleted.status_code == 200
+    del_payload = deleted.json()
+    assert del_payload["ok"] is True and del_payload["count"] == 0 and "还没有触发规则" in del_payload["html"]

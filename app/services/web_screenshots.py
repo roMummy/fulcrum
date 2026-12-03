@@ -23,6 +23,7 @@ from app.core.logging import get_logger
 from app.core.settings import settings
 from app.core.tenant_context import require_tenant_id
 from app.services.safe_fetch import UnsafeUrlError, ensure_public_http_url
+from app.services.platform_components import is_component_enabled
 
 
 logger = get_logger(__name__)
@@ -320,6 +321,8 @@ def capture_screenshot(request: ScreenshotRequest) -> ScreenshotResult:
     tenant_id = require_tenant_id()
     if not isinstance(request, ScreenshotRequest):
         raise TypeError("截图参数必须使用 ScreenshotRequest")
+    if not is_component_enabled("kitesurf"):
+        raise ScreenshotError("screenshot_disabled", "Kitesurf 截图组件已停用", 503)
     started = time.monotonic()
     url = _engine_url()
     timeout = min(request.timeout_seconds or settings.kitesurf_timeout_seconds, settings.kitesurf_timeout_seconds)

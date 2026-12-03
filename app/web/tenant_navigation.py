@@ -53,7 +53,13 @@ def build_tenant_navigation(path: str) -> dict[str, object]:
 
     # 企业微信客户端由账号接入步骤进入，不再作为与账号清单并列的技术模块展示。
     section_nav_items: list[dict[str, str | bool]] = []
-    if _is_active(normalized_path, ("/account",)):
+    if _is_active(normalized_path, ("/chatrooms",)):
+        section_nav_items = [
+            {"label": "群列表", "href": "/chatrooms", "active": normalized_path == "/chatrooms"},
+            _item("跨群聊天", "/chatrooms/relays", normalized_path, ("/chatrooms/relays",)),
+            _item("群插件批量管理", "/chatrooms/plugin-scopes", normalized_path, ("/chatrooms/plugin-scopes",)),
+        ]
+    elif _is_active(normalized_path, ("/account",)):
         section_nav_items = [
             _item(
                 "套餐与额度",

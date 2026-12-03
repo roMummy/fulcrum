@@ -134,6 +134,35 @@ def execute_binding_scheduled_action(
         return scheduled_handler(db, request)
 
 
+def execute_binding_webhook_action(
+    db: Session,
+    binding: BotPlugin,
+    action: str = "webhook",
+    *,
+    payload: Mapping[str, Any] | None = None,
+) -> PluginExecutionResult | None:
+    """在当前租户会话中执行目录插件的显式入站 Webhook 回调入口。"""
+
+    plugin_code, request, proxy = _build_binding_request(
+        binding,
+        action,
+        payload=payload,
+        context=None,
+    )
+    definition = get_plugin_runtime_definition(plugin_code)
+    executor = definition.executor if definition else None
+    webhook_handler = getattr(executor, "execute_webhook", None)
+    if not callable(webhook_handler):
+        logger.warning(
+            "webhook plugin action skipped because runtime executor is unavailable",
+            extra={"plugin_code": plugin_code or "", "action": action},
+        )
+        return None
+    logger.info("executing webhook plugin action", extra={"plugin_code": plugin_code or "", "action": action})
+    with plugin_proxy_scope(proxy):
+        return webhook_handler(db, request)
+
+
 def _build_binding_request(
     binding: BotPlugin,
     action: str,

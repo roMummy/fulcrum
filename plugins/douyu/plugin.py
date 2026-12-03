@@ -423,7 +423,13 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
                 pushed_conversation_count += 1
 
     db.flush()
-    status = "partial" if failed_checks or failed_targets else "completed"
+    if failed_checks or failed_targets:
+        status = "partial"
+    elif not events and pushed_conversation_count == 0:
+        # 巡检无新开播、鱼吧或高能事件时返回 idle，避免每 30 秒空转被计为一次业务调用。
+        status = "idle"
+    else:
+        status = "completed"
     summary = (
         f"斗鱼已检查 {len(_all_mapping_values(config.room_subscriptions))} 个房间和 "
         f"{len(_all_mapping_values(config.yuba_subscriptions))} 个鱼吧订阅，"

@@ -1,7 +1,7 @@
-{# 本群插件与群功能共用可展开卡片；所有字段均来自服务端非敏感声明式视图。 #}
+{# 本群插件与群功能共用主从工作台卡片；所有字段均来自服务端非敏感声明式视图。 #}
 {% set settings = item.settings %}
 {% set settings_url = base_url ~ '/plugins/' ~ item.binding_id ~ '/settings' %}
-<form method="post" action="{{ settings_url }}{{ return_query }}" class="gf-card chatroom-plugin-card{% if settings.enabled %} is-on{% endif %}" data-gf-card data-group-plugin-settings data-plugin-search="{{ (item.plugin_name ~ ' ' ~ (item.plugin_code or '') ~ ' ' ~ (settings.description or '') ~ ' ' ~ (settings.triggers|join(' ')))|lower }}" data-gf-key="group-plugin-{{ channel.id }}-{{ detail.chatroom_id }}-{{ item.binding_id }}" data-gf-save-url="{{ settings_url }}">
+<form method="post" action="{{ settings_url }}{{ return_query }}" class="gf-card chatroom-plugin-card has-panel{% if settings.enabled %} is-on{% endif %}" data-gf-card data-group-plugin-settings data-plugin-search="{{ (item.plugin_name ~ ' ' ~ (item.plugin_code or '') ~ ' ' ~ (settings.description or '') ~ ' ' ~ (settings.triggers|join(' ')))|lower }}" data-gf-key="group-plugin-{{ channel.id }}-{{ detail.chatroom_id }}-{{ item.binding_id }}" data-gf-save-url="{{ settings_url }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
   <header class="gf-head">
     <div class="gf-head-copy" data-gf-toggle-title>
@@ -18,6 +18,13 @@
     </div>
   </header>
   <div class="gf-collapse" id="group-plugin-panel-{{ item.binding_id }}" data-gf-collapse hidden>
+    <div class="gf-detail-head">
+      <div class="gf-detail-head-copy">
+        <h3>{{ item.plugin_name }}</h3>
+        <p>{{ settings.description or '暂未提供功能介绍' }}</p>
+      </div>
+      <span class="chip {{ 'chip-success' if settings.enabled else 'chip-muted' }}" data-gf-state-badge>{{ '已启用' if settings.enabled else '已停用' }}</span>
+    </div>
     <div class="gf-body">
       {% if not settings.available %}<p class="muted-text">插件当前不可用，请在插件页检查安装状态。</p>{% else %}
       {% if settings.message_plugin %}

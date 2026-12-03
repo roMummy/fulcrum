@@ -28,6 +28,7 @@ WORKWECHAT_CLOUD_CONTROL_JOB = "workwechat_cloud_control"
 INBOUND_MEDIA_FETCH_JOB = "inbound_media_fetch"
 MAIBOT_MEDIA_FORWARD_JOB = "maibot_media_forward"
 OPEN_WEBHOOK_DELIVERY_JOB = "open_webhook_delivery"
+GROUP_RELAY_MEDIA_JOB = "group_relay_media"
 FINAL_STATUSES = {"completed", "failed", "cancelled"}
 JOB_PAYLOAD_INLINE_LIMIT = 60000
 JOB_PAYLOAD_STORAGE_VERSION = 1

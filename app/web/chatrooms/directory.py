@@ -36,6 +36,7 @@ from app.services.group_plugin_settings import attach_group_plugin_settings
 from app.services.identity_directory import _avatar_from_extra
 from app.services.ops import record_audit
 from app.services.saas_auth import has_tenant_role
+from app.services.trigger_rules import engine as trigger_engine
 from app.services.wechat_ipad import build_wechat_ipad_chatroom_detail
 from app.services.wechat_ipad.chatrooms import update_group_plugin_scope_enabled
 from app.services.wechat_ipad.operations.group_rename import available as rename_available
@@ -121,6 +122,9 @@ async def channel_chatroom_detail_page(request: Request, channel_id: int, chatro
                 ai_catalog=ai_providers.public_catalog(db),
                 default_ai_models=ai_providers.available_models(ai_setting.provider) if ai_setting and ai_setting.provider else []),
             moderation_records=moderation_records(db, chatroom) if tab == "features" else [],
+            # 触发回复规则直接内嵌在群功能工作台右侧面板，打开「群功能」时一并加载规则摘要。
+            trigger_rules=[trigger_engine.rule_summary(rule) for rule in trigger_engine.list_rules(db, chatroom.id)] if tab == "features" else [],
+            can_edit=has_tenant_role(require_user(request), "operator"),
             group_modes=GROUP_MODE_OPTIONS,
             # 自动抢红包、自动收款的明细与统计,按群功能 key 取(仅微桥的群有这两个功能)。
             ledgers=(

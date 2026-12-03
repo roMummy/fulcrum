@@ -34,21 +34,21 @@
       <header class="plugin-card-head">
         <span class="plugin-card-icon" aria-hidden="true">{{ plugin.display_name[:1] }}</span>
         <div class="plugin-card-copy">
-          <h3><a href="/plugins/{{ plugin.id }}">{{ plugin.display_name }}</a></h3>
+          <h3><a href="/plugins/{{ plugin.id }}"><span title="{{ plugin.display_name }}">{{ plugin.display_name }}</span></a></h3>
           {# 版本直接取当前目录记录；未声明时明确提示，避免把占位值展示成真实版本。 #}
           <div class="plugin-card-meta"><span class="plugin-card-version"{% if plugin.version %} aria-label="版本 {{ plugin.version }}"{% endif %}>{{ 'v' ~ plugin.version if plugin.version else '版本未声明' }}</span></div>
         </div>
       </header>
-      {# 功能介绍按原文自然换行，不再依赖悬停提示读取被截断的内容。 #}
-      <p class="plugin-card-description">{{ plugin.description or '暂未提供功能介绍。' }}</p>
+      {# 简介固定两行高度并省略超长文案，悬停可查看完整介绍，保持同行卡片底线整齐。 #}
+      <p class="plugin-card-description" title="{{ plugin.description or '暂未提供功能介绍。' }}">{{ plugin.description or '暂未提供功能介绍。' }}</p>
       {% if runtime_info.manifest_errors %}
-      <p class="plugin-card-warning">暂不可用 · {{ runtime_info.manifest_errors|join('；') }}</p>
+      <p class="plugin-card-warning" title="暂不可用 · {{ runtime_info.manifest_errors|join('；') }}">暂不可用 · {{ runtime_info.manifest_errors|join('；') }}</p>
       {% elif runtime_info.manifest_warnings %}
-      <p class="plugin-card-warning">有提示 · {{ runtime_info.manifest_warnings|join('；') }}</p>
+      <p class="plugin-card-warning" title="有提示 · {{ runtime_info.manifest_warnings|join('；') }}">有提示 · {{ runtime_info.manifest_warnings|join('；') }}</p>
       {% endif %}
       {{ usage_card(plugin.code, plugin.display_name) }}
       <footer class="plugin-card-footer">
-        {% if plugin.author %}<span class="plugin-card-author">开发者 · {{ plugin.author }}</span>{% endif %}
+        {% if plugin.author %}<span class="plugin-card-author" title="开发者 · {{ plugin.author }}">开发者 · {{ plugin.author }}</span>{% endif %}
         <div class="plugin-card-actions">
           <a class="btn btn-small btn-secondary btn-icon" href="/plugins/{{ plugin.id }}" title="配置 {{ plugin.display_name }}" aria-label="配置 {{ plugin.display_name }}"><span class="i i-sliders" aria-hidden="true"></span></a>
           {% if runtime_info.admin_extension and runtime_info.admin_extension.enabled and not runtime_info.manifest_errors %}

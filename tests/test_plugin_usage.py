@@ -49,6 +49,7 @@ def _log(ids, **values):
     (True, True, False, 'unsupported', (1, 0, 1)),
     (True, False, False, 'blocked', (1, 0, 0)),
     (True, True, True, 'skipped', (1, 0, 0)),
+    (True, True, True, 'idle', (1, 0, 0)),
 ])
 def test_outcomes_are_mutually_exclusive(usage_context, matched, attempted, ok, status, expected):
     """跳过不假装正常，也不把普通未命中和 consume_policy 拦截视为异常。"""
@@ -267,6 +268,37 @@ def test_scheduled_execution_is_recorded_and_retries_are_real_attempts(usage_con
         assert rows[0].ok == (outcome == 'success')
         if outcome == 'exception':
             assert rows[0].status == 'timeout'
+
+
+@pytest.mark.parametrize('noop_status', ['idle', 'skipped', 'unchanged', 'noop'])
+def test_scheduled_idle_and_skipped_polls_do_not_inflate_usage_or_activity(usage_context, monkeypatch, noop_status):
+    """高频定时巡检空转不写入调用次数与最近活动排序，但仍刷新绑定最近执行状态供运维排查。"""
+
+    from app.services.plugin_runtime import scheduler
+    from app.services.plugin_runtime.contracts import PluginExecutionResult
+
+    _, ids = usage_context
+    monkeypatch.setattr(
+        scheduler,
+        'execute_binding_scheduled_action',
+        lambda *args, **kwargs: PluginExecutionResult(ok=True, status=noop_status, message='巡检无新变化'),
+    )
+    with tenant_scope(ids['alpha']), tenant_session(ids['factory']) as db:
+        binding = db.get(BotPlugin, ids['binding'])
+        job, _ = scheduler.enqueue_plugin_scheduled_action(db, binding, action_key='poll_tick', scheduled_for=now_shanghai())
+        db.commit()
+        payload = {'binding_id': ids['binding'], 'action_key': 'poll_tick', 'parameters': {}}
+        scheduler.process_plugin_scheduled_action_job(db, job, payload)
+        db.commit()
+
+        assert db.scalars(select(PluginExecutionLog)).all() == []
+        usage = build_plugin_usage(db, ['weather'])['plugins']['weather']
+        assert usage['totals'] == {'matched': 0, 'success': 0, 'error': 0, 'skipped': 0, 'blocked': 0}
+        assert usage['last_called_at'] is None
+        assert usage['last_activity_at'] is None
+        refreshed = db.get(BotPlugin, ids['binding'])
+        assert refreshed.last_execution_status == noop_status
+        assert refreshed.last_execution_summary == '巡检无新变化'
 
 
 def test_ai_routed_boundary_writes_analytics_once(usage_context, monkeypatch):

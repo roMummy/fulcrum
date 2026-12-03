@@ -193,3 +193,63 @@ def test_weather_custom_command_reaches_runtime_with_complete_arguments(message_
         assert requests[0].payload['content'] == '/天气 上海\n明天'
         assert requests[0].payload['command_name'] == '天气'
         assert db.get(Message, request.context.message_id).content == content
+
+
+@pytest.mark.parametrize(('content', 'mentioned', 'expected'), [
+    ('@水牛@rCodex\u2005 记需求 希望修复表情引用', True, '记需求 希望修复表情引用'),
+    ('@水牛@rCodex\u2005记需求 希望修复', True, '记需求 希望修复'),
+    ('@水牛 助手\u2005 /记需求 希望修复', True, '/记需求 希望修复'),
+    ('@张三\u2005@水牛@rCodex\u2005 研发分析 24h', True, '研发分析 24h'),
+    ('@bot 记需求 @张三\u2005 帮看看', True, '记需求 @张三\u2005 帮看看'),
+    ('@水牛@rCodex\u2005', True, ''),
+    ('@张三\u2005 记需求 希望修复', False, '@张三\u2005 记需求 希望修复'),
+])
+def test_strip_leading_mentions_handles_wechat_and_mixed_mentions(content, mentioned, expected):
+    """仅在协议确认 @ 本账号时剥离前导提及，兼容昵称含 '@' 和空格且不吞正文后续 @。"""
+
+    assert plugin_directory._strip_leading_mentions(content, mentioned_self=mentioned) == expected
+
+
+def test_require_mention_command_matches_after_stripping_wechat_mention(message_sign_fixture, monkeypatch):
+    """开启必须 @ 触发后，@昵称(含@) + 命令 + 参数必须命中插件、正确切出参数且不改写原文。"""
+
+    factory, ids = message_sign_fixture
+    requests = []
+    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args: [])
+    monkeypatch.setattr(plugin_directory, '_start_channel_typing_indicator', lambda *args: None)
+
+    def capture(_db, request):
+        requests.append(request)
+        return PluginExecutionResult(ok=True, status='completed', message='已命中带 @ 的命令')
+
+    definition = runtime_service.get_plugin_runtime_definition('rcodex_taskbot')
+    monkeypatch.setattr(
+        runtime_service,
+        'get_plugin_runtime_definition',
+        lambda _code: replace(definition, executor=SimpleNamespace(execute_message=capture)),
+    )
+    with tenant_scope(ids['tenant_id']), tenant_session(factory) as db:
+        channel, binding = _configure(db, ids, require_mention=True)
+        binding.plugin.code = 'rcodex_taskbot'
+        db.commit()
+        content = '@水牛@rCodex\u2005 记需求 希望现在引用表情，发送表情，还是有点问题。'
+        request = _message_sign_request(db, ids, content=content, sender_id='admin-user', sender_name='管理员')
+        report = plugin_directory.build_dispatch_report(
+            db,
+            channel,
+            _event(content, mentioned=True, sender='admin-user'),
+            conversation_id=ids['conversation_id'],
+            message_id=request.context.message_id,
+            skip_ai_intent=True,
+        )
+        assert report.matched_plugin_codes == ('rcodex_taskbot',)
+        assert report.executions[0].ok
+        assert requests[0].payload['command_name'] == '记需求'
+        assert requests[0].payload['command_args'] == '希望现在引用表情，发送表情，还是有点问题。'
+        assert requests[0].payload['content'] == '记需求 希望现在引用表情，发送表情，还是有点问题。'
+        assert db.get(Message, request.context.message_id).content == content
+        # 未真正 @ 本账号时不能误剥离别人的 @ 提及去触发命令。
+        unmentioned_event = _event('@别人\u2005 记需求 仅讨论', mentioned=False, sender='admin-user')
+        plan = plugin_directory.build_static_dispatch_plan(db, channel, unmentioned_event)
+        decisions = plugin_directory.evaluate_dynamic_matches(db, plan, unmentioned_event)
+        assert not any(item.matched for item in decisions)

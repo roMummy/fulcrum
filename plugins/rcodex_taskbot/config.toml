@@ -1,0 +1,147 @@
+[plugin]
+code = "rcodex_taskbot"
+display_name = "rCodex 任务小助手"
+plugin_type = "command"
+version = "1.0.0"
+author = "Fulcrum"
+description = "连接 rCodex TaskBots：在群内引用收集需求与 Bug、汇总近期群聊给小助手分析出优先级和方案，管理员确认后执行研发并自动回发结果。"
+default_enabled = false
+
+[capability]
+channel_types = ["wechat_ipad", "wechat_winauto", "wechat_webridge", "wechat_gugatool", "workwechat", "telegram", "simulator"]
+chat_types = ["group", "direct"]
+message_types = ["text", "quote"]
+priority = 85
+consume_policy = "stop"
+timeout_ms = 30000
+
+[matcher]
+commands = ["记需求", "记bug", "收需求", "需求列表", "清空需求", "研发分析", "小助手", "确认执行", "重新分析", "取消任务", "允许审批", "拒绝审批", "任务状态", "小助手帮助"]
+keywords = []
+require_mention = false
+
+[runtime]
+rcodex_base_url = ""
+hook_token = ""
+webhook_secret = ""
+bot_id = ""
+admin_sender_ids = []
+history_hours = 24
+max_history_messages = 300
+webhook_callback_url = ""
+auto_poll_enabled = true
+poll_interval_seconds = 60
+render_as_image = false
+require_mention = false
+
+[[schedule]]
+action = "poll_tasks"
+kind = "interval"
+interval_key = "poll_interval_seconds"
+default_interval = 60
+min_interval = 30
+max_interval = 600
+enabled_key = "auto_poll_enabled"
+priority = 70
+high_side_effect = true
+
+# rCodex 连接地址、Hook Token 与 Webhook 密钥作为绑定级敏感配置加密保存，禁止群级覆盖篡改。
+[[config.fields]]
+key = "rcodex_base_url"
+label = "rCodex Gateway 地址"
+kind = "secret"
+placeholder = "https://rcodex.example.com"
+hint = "填写 rCodex Gateway 根地址（不含尾部斜杠），与令牌一同加密保存。"
+group = "连接"
+
+[[config.fields]]
+key = "hook_token"
+label = "小助手 Hook Token"
+kind = "secret"
+placeholder = "tbk_xxx 或每行一条 bot_id=tbk_xxx"
+hint = "单个小助手直接填写 tbk_xxx；同一机器人对接多个小助手时可按行填写 bot_id=tbk_xxx。"
+group = "连接"
+
+[[config.fields]]
+key = "webhook_secret"
+label = "Webhook 验签密钥（HMAC）"
+kind = "secret"
+placeholder = "与 rCodex 小助手 Webhook 密钥一致"
+hint = "开启实时 Webhook 回调时必填，用于校验 X-TaskBot-Signature 防止伪造回调。"
+group = "连接"
+
+[[config.fields]]
+key = "webhook_callback_url"
+label = "Fulcrum 实时回调地址（可选）"
+kind = "text"
+default = ""
+placeholder = "https://fulcrum.example.com/api/plugins/webhooks/<绑定ID>"
+hint = "填写后派发任务时会自动携带 callbackUrl，让 rCodex 完成后实时推送回本群。"
+group = "连接"
+
+[[config.fields]]
+key = "bot_id"
+label = "默认小助手 ID"
+kind = "text"
+default = ""
+placeholder = "例如：rcodex-dev"
+hint = "可在各群插件设置中覆盖为不同小助手 ID。"
+group = "小助手"
+
+[[config.fields]]
+key = "admin_sender_ids"
+label = "管理员发送者 ID 白名单"
+kind = "tags"
+default = []
+hint = "填写允许触发收集、分析、确认执行和审批的群成员稳定 sender_id（非群昵称）。"
+group = "权限"
+
+[[config.fields]]
+key = "history_hours"
+label = "汇总近期群聊小时数"
+kind = "number"
+default = 24
+min = 1
+max = 168
+group = "汇总"
+
+[[config.fields]]
+key = "max_history_messages"
+label = "单次最多读取群消息条数"
+kind = "number"
+default = 300
+min = 20
+max = 2000
+group = "汇总"
+
+[[config.fields]]
+key = "auto_poll_enabled"
+label = "兜底轮询同步任务进度"
+kind = "bool"
+default = true
+hint = "实时 Webhook 已生效时作为防漏推兜底（与 Webhook 共用幂等键，不会重复发群）。"
+group = "通知"
+
+[[config.fields]]
+key = "poll_interval_seconds"
+label = "兜底轮询间隔（秒）"
+kind = "number"
+default = 60
+min = 30
+max = 600
+depends_on = "auto_poll_enabled"
+group = "通知"
+
+[[config.fields]]
+key = "render_as_image"
+label = "长方案与交付结果转图片发送"
+kind = "bool"
+default = false
+group = "通知"
+
+[[config.fields]]
+key = "require_mention"
+label = "群里必须 @ 机器人触发"
+kind = "bool"
+default = false
+group = "触发方式"

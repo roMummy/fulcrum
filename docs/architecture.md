@@ -16,7 +16,9 @@ application entry points should remain small enough to show composition clearly.
 | `app/web/ai_providers.py`, `app/services/ai_providers.py` | Tenant AI connections, encrypted keys, model catalogs and capability selections; see [AI providers](ai-providers.md) |
 | `app/services/ai_drawing.py`, `app/services/ai_drawing_jobs.py` | Native Images API, exact quote preparation and persisted at-most-once drawing attempts; see [AI drawing](ai-drawing.md) |
 | `app/services/group_moderation/` | Native content moderation, violation records, removal authorization checks and result settlement; see [Group moderation](group-moderation.md) |
+| `app/services/group_relay/` | Platform-native multi-group chat relay (cross-bot/cross-channel full-type forwarding, strict command isolation, multi-account anti-loop echo filtering) and `/chatrooms/relays` workbench |
 | `app/web/plugins/` | Plugin administration routes and view builders |
+| `app/services/platform_components.py`, `app/web/platform_operations.py` | Platform-level Kitesurf/Hindsight component switches and health status; these are not tenant plugins |
 | `app/web/messages/` | Conversations, messages, attachments and moments |
 | `app/web/messages/media.py`, `app/services/media_library.py`, `app/services/media_files.py`, `app/services/silk_preview.py`, `app/services/video_preview.py` | Tenant media catalog, authorized local previews/downloads, bounded SILK/video-cover decoder children and administrator cleanup; see [Media library](media-library.md) |
 | `app/services/media_storage.py`, `app/services/media_dedup.py` | Tenant-local content sharing, atomic media publication/reference removal, and bounded administrator scan/confirmation plans; see [Media library](media-library.md#shared-storage-and-historical-duplicates) |
@@ -78,6 +80,11 @@ Tenant and platform identity tables and cookie paths remain separate.
 These are platform integrations, not dependencies for each plugin to install.
 Application configuration belongs in `app/core/settings.py`; deployment secrets
 and operator-specific endpoints stay outside source control.
+
+The platform operations page at `/platform/operations/components` maintains the
+enabled state and last health result for Kitesurf and Hindsight. Addresses remain
+deployment configuration (`KITESURF_WS_URL` and `HINDSIGHT_URL`); the page never
+renders those values or accepts tenant overrides.
 
 | Capability | Implementation | Configuration and behavior |
 | --- | --- | --- |

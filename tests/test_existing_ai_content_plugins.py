@@ -1538,8 +1538,16 @@ def test_douyu_scheduled_poll_sends_live_link_card_on_wechat_channels_and_text_o
             offline_result = module.execute_scheduled_action(db, request)
 
         assert offline_result.ok is True
+        assert offline_result.status == "completed"
         jobs_after_offline = db.scalars(select(TaskJob).order_by(TaskJob.id.asc())).all()
         assert len(jobs_after_offline) == 3
         offline_payload = json.loads(jobs_after_offline[2].payload_json)["payload"]
         assert offline_payload["message_type"] == "text"
         assert "斗鱼下播提醒" in offline_payload["content"]
+
+        # 状态未变化时再次轮询应返回 idle，不产生推送也不计为有效调用。
+        with patch.object(module, "_fetch_room_status_output", return_value=offline_room):
+            idle_result = module.execute_scheduled_action(db, request)
+        assert idle_result.ok is True
+        assert idle_result.status == "idle"
+        assert idle_result.output["event_count"] == 0

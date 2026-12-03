@@ -81,6 +81,25 @@ class DirectoryRuntimeExecutor:
         result = loaded.instance.execute_scheduled_action(db, merged_request)
         return self._normalize_result(result)
 
+    def execute_webhook(self, db: Session, request: PluginExecutionRequest) -> PluginExecutionResult:
+        """调用目录插件显式声明的外部 Webhook 回调入口；未声明时拒绝受理。"""
+
+        loaded = load_directory_plugin(self.plugin_code)
+        if not loaded or not loaded.instance or not hasattr(loaded.instance, "execute_webhook_action"):
+            return PluginExecutionResult(
+                ok=False,
+                status="unsupported",
+                message=f"{self.plugin_code} 未提供 execute_webhook_action 回调入口。",
+            )
+        merged_request = PluginExecutionRequest(
+            action=request.action,
+            config={**get_plugin_default_config(self.plugin_code), **dict(request.config)},
+            payload=request.payload,
+            context=request.context,
+        )
+        result = loaded.instance.execute_webhook_action(db, merged_request)
+        return self._normalize_result(result)
+
     def _normalize_result(self, value: Any) -> PluginExecutionResult:
         if isinstance(value, PluginExecutionResult):
             return value

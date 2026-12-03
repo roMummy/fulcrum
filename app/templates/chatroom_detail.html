@@ -45,27 +45,37 @@
   </nav>
 
   {% if tab == 'features' %}
-  {# 群功能:顶部一行紧凑运行模式，下方两列小卡，展开某项设置时自动占满整行。 #}
-  <div class="gf-list chatroom-feature-grid">
+  {# 群功能:顶部一行紧凑运行模式，下方主从分栏工作台（左侧功能列表、右侧专注配置与明细）。 #}
+  <div class="chatroom-feature-stage">
   {# 运行模式:三选一紧凑分段条，点击即保存。 #}
   <form method="post" action="{{ base_url }}/management" class="gf-card gf-mode-bar is-on" data-gf-card data-gf-key="mode">
-    <div class="gf-mode-bar-head">
-      <h3>运行模式</h3>
-      <small>群功能仅在「正常运行」时生效</small>
-    </div>
-    <div class="gf-mode-list">
-      {% for mode in group_modes %}
-      <label class="gf-mode{% if mode.value == group_mode %} is-selected{% endif %}" title="{{ mode.hint }}">
-        {# 选中即生效:脚本提交后弹出提示;失败时回到原来的选项 #}
-        <input type="radio" name="management_status" value="{{ mode.value }}" data-autosave-url="{{ base_url }}/management" data-autosave-key="management_status" data-autosave-form="{}"{% if mode.value == group_mode %} checked{% endif %} />
-        <span class="gf-mode-text"><strong>{{ mode.label }}</strong><small>{{ mode.hint }}</small></span>
-      </label>
-      {% endfor %}
+    <div class="gf-head">
+      <div class="gf-head-copy gf-mode-bar-head">
+        <h3>运行模式</h3>
+        <p>群功能仅在「正常运行」时生效</p>
+      </div>
+      <div class="gf-head-actions gf-mode-list" role="radiogroup" aria-label="群运行模式">
+        {% for mode in group_modes %}
+        <label class="gf-mode{% if mode.value == group_mode %} is-selected{% endif %}" title="{{ mode.hint }}">
+          {# 选中即生效:脚本提交后弹出提示;失败时回到原来的选项 #}
+          <input type="radio" name="management_status" value="{{ mode.value }}" data-autosave-url="{{ base_url }}/management" data-autosave-key="management_status" data-autosave-form="{}"{% if mode.value == group_mode %} checked{% endif %} />
+          <span class="gf-mode-text"><strong>{{ mode.label }}</strong><small>{{ mode.hint }}</small></span>
+        </label>
+        {% endfor %}
+      </div>
     </div>
   </form>
+  <div class="gf-list gf-workbench chatroom-feature-workbench" data-gf-workbench="features">
   {% for item in features %}
-  {% call config_card(item, base_url ~ '/features/' ~ item.key, base_url ~ '/features/' ~ item.key ~ '/toggle', base_url ~ '/features/' ~ item.key) %}{% if ledgers.get(item.key) %}{{ payment_ledger(ledgers[item.key]) }}{% endif %}{% if item.key == 'moderation' %}{% include '_group_moderation_ledger.html' %}{% endif %}{% if item.key == 'trigger_reply' %}<div class="gf-body"><a class="btn btn-secondary btn-small" href="{{ base_url }}/triggers"><span class="i i-sliders" aria-hidden="true"></span><span>管理触发规则</span></a></div>{% endif %}{% endcall %}
+  {% set item_ledger = ledgers.get(item.key) %}
+  {% set item_summary = (item_ledger.periods[-1].received ~ ' 笔 · ' ~ item_ledger.periods[-1].amount) if item_ledger else ((trigger_rules|length ~ ' 条') if item.key == 'trigger_reply' else '') %}
+  {% call config_card(item, base_url ~ '/features/' ~ item.key, base_url ~ '/features/' ~ item.key ~ '/toggle', base_url ~ '/features/' ~ item.key, summary_meta=item_summary) %}{% if item_ledger %}{{ payment_ledger(item_ledger) }}{% endif %}{% if item.key == 'moderation' %}{% include '_group_moderation_ledger.html' %}{% endif %}{% if item.key == 'trigger_reply' %}<div class="tr-panel" data-tr-panel data-tr-list-url="{{ base_url }}/triggers?panel=1">{% with rules=trigger_rules, triggers_url=base_url ~ '/triggers', feature_on=item.enabled %}{% include '_group_triggers_list.html' %}{% endwith %}</div>{% endif %}{% endcall %}
   {% endfor %}
+  <div class="gf-workbench-empty" data-gf-workbench-empty hidden>
+    <strong>选择左侧任一功能</strong>
+    <p>点击左侧功能行查看并调整详细配置与记录。</p>
+  </div>
+  </div>
   </div>
 
   {% elif tab == 'plugins' %}
@@ -79,10 +89,14 @@
     </div>
     <a class="btn btn-secondary btn-small btn-icon" href="/chatrooms/plugin-scopes" title="批量管理群插件" aria-label="批量管理群插件"><span class="i i-sliders" aria-hidden="true"></span></a>
   </div>
-  <div class="gf-list chatroom-plugin-list" data-group-plugin-list>
+  <div class="gf-list gf-workbench chatroom-plugin-workbench" data-group-plugin-list data-gf-workbench="plugins">
   {% for item in detail.bindings %}
   {% include '_chatroom_plugin_card.html' %}
   {% endfor %}
+  <div class="gf-workbench-empty" data-gf-workbench-empty hidden>
+    <strong>选择左侧任一插件</strong>
+    <p>点击左侧插件行查看并调整本群指令与运行参数。</p>
+  </div>
   </div>
   <p class="muted-text" data-group-plugin-empty hidden>没有匹配的本群插件。</p>
   {% else %}
@@ -203,8 +217,9 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/ai-models.js" defer></script>
-<script src="/static/js/group-features.js?v=20261126c" defer></script>
+<script src="/static/js/group-features.js?v=20261130d" defer></script>
 <script src="/static/js/plugin-delivery-settings.js" defer></script>
+{% if tab == 'features' %}<script src="/static/js/trigger-rules.js?v=20261130d" defer></script>{% endif %}
 {% if tab == 'members' %}<script src="/static/js/chatroom-invitations.js" defer></script>{% endif %}
-{% if tab == 'plugins' %}<script src="/static/js/chatroom-plugin-settings.js?v=20261126c" defer></script><script src="/static/js/proxy-mode-toggle.js" defer></script>{% endif %}
+{% if tab == 'plugins' %}<script src="/static/js/chatroom-plugin-settings.js?v=20261130d" defer></script><script src="/static/js/proxy-mode-toggle.js" defer></script>{% endif %}
 {% endblock %}

@@ -7,7 +7,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
+from app.core.settings import settings
 from app.models.entities import Channel, Conversation, TaskJob
+from app.services.outbound_files import externalize_media_payload
 from app.services.task_queue import enqueue_job
 from app.services.plugin_scopes import plugin_group_conversation_enabled
 from app.services.workwechat_cloud_poll import notify_cloud_job_enqueued, resolve_outbound_job_type
@@ -39,13 +41,26 @@ def enqueue_outbound_job(
     if not plugin_group_conversation_enabled(db, channel=channel, conversation=conversation, plugin_code=plugin_code):
         raise ValueError("当前群未启用该插件，已停止创建推送任务")
 
+    outbound_payload = dict(payload)
+    if str(channel.channel_type or "").strip() == "wechat_webridge":
+        # 微桥手机端只接收可下载的媒体地址，不能把 base64 塞进任务队列；在入队边界统一落盘转 URL。
+        outbound_payload = externalize_media_payload(
+            outbound_payload,
+            tenant_id=int(channel.tenant_id),
+            channel_id=int(channel.id),
+            public_base_url=str(settings.public_base_url or ""),
+            provenance={"origin": "sent", "conversation_id": int(conversation.id)},
+        )
+        if any(str(key).lower().endswith("base64") and value for key, value in outbound_payload.items()):
+            raise ValueError("微桥主动推送媒体需要先配置 PUBLIC_BASE_URL")
+
     job = enqueue_job(
         db,
         job_type=resolve_outbound_job_type(channel),
         payload={
             "channel_id": channel.id,
             "conversation_id": conversation.id,
-            "payload": payload,
+            "payload": outbound_payload,
             "plugin_code": plugin_code,
         },
         priority=priority,

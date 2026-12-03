@@ -964,9 +964,28 @@ def claim_commands(db: Session, channel: Channel, payload: dict[str, Any], limit
                     "command_name": "send_link_card",
                     "args": params,
                 })
+            elif message_type == "image":
+                # 定时推送与 Webhook 回调通过统一出站队列发图时，已由外链层转为 image_url，在此映射为微桥原生 send_image。
+                image_path = text(outbound.get("image_url") or outbound.get("image_path") or outbound.get("url"))
+                if not receiver or not image_path:
+                    job.status = "failed"
+                    job.error_message = "webridge_image_message_requires_url_and_receiver"
+                    job.finished_at = current
+                    continue
+                params = {
+                    "receiver": receiver,
+                    "image_path": image_path,
+                }
+                commands.append({
+                    "request_id": f"job_{int(job.id)}",
+                    "type": "send_image",
+                    "params": params,
+                    "command_name": "send_image",
+                    "args": params,
+                })
             else:
                 job.status = "failed"
-                job.error_message = "WeBridge 普通出站链路暂只支持文本，请使用通用命令桥"
+                job.error_message = "WeBridge 普通出站链路暂只支持文本、链接和图片，请使用通用命令桥"
                 job.finished_at = current
                 continue
         if len(commands) >= max(1, min(int(limit or 5), 20)):

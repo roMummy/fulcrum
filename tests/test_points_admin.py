@@ -101,3 +101,41 @@ def test_adjust_audit_log_target_id_is_integer_account_id(db) -> None:
     result = adjust_points(db, group_id=GROUP, user_id="wxid_b", amount=5, operator="admin_user")
     item = record_audit(db, "points.adjust", "points_account", (result.account or {}).get("id"), "group=g, user=wxid_b, amount=5")
     assert isinstance(item.target_id, int) and "wxid_b" in item.detail
+
+
+def test_points_accounts_merge_avatar_and_confirmation_fields(db) -> None:
+    """积分卡片需合并好友/群成员头像并输出备注/群昵称、微信号和群角色，同时支持按副标签检索。"""
+
+    import json
+    from sqlalchemy import select
+
+    member = db.scalar(select(ChatroomMember).where(ChatroomMember.member_external_id == "wxid_a"))
+    member.display_name = "群里大明"
+    member.role = "owner"
+    member.extra_json = json.dumps({"avatar_url": "https://cdn.example/member-a.jpg"})
+    # 好友记录有备注和微信号但无头像，应自动兜底复用群成员头像，并保留群昵称/微信号供二次核对。
+    db.add(
+        WorkWechatContact(
+            tenant_id=1,
+            channel_id=1,
+            contact_kind="friend",
+            contact_external_id="wxid_a",
+            name="小明",
+            display_name="张明备注",
+            alias="ming_wx",
+            avatar_url="",
+        )
+    )
+    db.commit()
+
+    rows = {row["user_id"]: row for row in build_points_accounts(db, group_id=GROUP)["rows"]}
+    alice = rows["wxid_a"]
+    assert alice["identity"]["name"] == "张明备注"
+    assert alice["identity"]["avatar_url"] == "https://cdn.example/member-a.jpg"
+    assert alice["secondary_label"] == "群昵称 · 群里大明"
+    assert alice["account_handle"] == "ming_wx"
+    assert alice["role_label"] == "群主"
+
+    # 按群昵称和微信号均可检索命中。
+    assert [r["user_id"] for r in build_points_accounts(db, group_id=GROUP, keyword="大明")["rows"]] == ["wxid_a"]
+    assert [r["user_id"] for r in build_points_accounts(db, group_id=GROUP, keyword="ming_wx")["rows"]] == ["wxid_a"]

@@ -12,10 +12,10 @@ import json
 import uuid
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.orm import Session
 
-from app.models.entities import Chatroom, ChatroomMember, PointsAccount, PointsTransaction, WorkWechatContact
+from app.models.entities import Chatroom, ChatroomMember, IpadFriend, PointsAccount, PointsTransaction, WorkWechatContact
 from app.services.directory_pages import PAGE_SIZE, _like, _page
 from app.services.identity_directory import _avatar_from_extra, looks_like_raw_id, make_identity
 from app.services.points import PointsResult, PointsService
@@ -39,6 +39,22 @@ SOURCE_LABELS = {
 }
 
 
+# 群角色标签：仅对群主和管理员展示徽标，普通成员留白以保持卡片清爽。
+ROLE_LABELS = {
+    "owner": "群主",
+    "admin": "管理员",
+}
+
+
+def _clean_label(value: object) -> str:
+    """提取可读的昵称或备注文本；空白或原始内部 ID（如 wxid_xxx）返回空串。"""
+
+    text = str(value or "").strip()
+    if not text or looks_like_raw_id(text):
+        return ""
+    return text
+
+
 def _room_names(db: Session, group_ids: set[str]) -> dict[str, dict[str, Any]]:
     """群 external_id -> 群身份(昵称头像),按群档案批量解析。"""
 
@@ -48,17 +64,33 @@ def _room_names(db: Session, group_ids: set[str]) -> dict[str, dict[str, Any]]:
     return {room.external_id: make_identity(room.external_id, room.remark or room.name, _avatar_from_extra(room.extra_json)) for room in rooms}
 
 
-def _user_identities(db: Session, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
-    """(群, 用户) -> 用户身份。优先好友资料,其次本群成员资料,最后账户里记的昵称。"""
+def _user_profiles(db: Session, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """批量组装 (群, 用户) 的身份与核对资料，供积分卡片直观确认成员身份。
+
+    合并好友表（WorkWechatContact / IpadFriend）与本群成员表（ChatroomMember）的头像、
+    昵称、备注、群昵称、微信号和群角色；头像按多源兜底补齐，避免好友缺头像时丢图。
+    """
 
     user_ids = {user for _group, user in pairs}
     result: dict[tuple[str, str], dict[str, Any]] = {}
     if not user_ids:
         return result
+
     contacts: dict[str, WorkWechatContact] = {}
     for item in db.scalars(select(WorkWechatContact).where(WorkWechatContact.contact_external_id.in_(user_ids))).all():
-        if (item.display_name or item.name) and not looks_like_raw_id(item.display_name or item.name):
+        prev = contacts.get(item.contact_external_id)
+        if prev is None or (not prev.avatar_url and item.avatar_url) or (not _clean_label(prev.display_name or prev.name) and _clean_label(item.display_name or item.name)):
             contacts[item.contact_external_id] = item
+
+    # 轻量单元测试库可能未建 ipad_friends 表，仅在表存在时合并 iPad 好友备注、微信号与头像。
+    ipad_friends: dict[str, IpadFriend] = {}
+    bind = db.get_bind()
+    if bind is not None and inspect(bind).has_table(IpadFriend.__tablename__):
+        for item in db.scalars(select(IpadFriend).where(IpadFriend.contact_external_id.in_(user_ids))).all():
+            prev = ipad_friends.get(item.contact_external_id)
+            if prev is None or (not prev.avatar_url and item.avatar_url):
+                ipad_friends[item.contact_external_id] = item
+
     members: dict[tuple[str, str], ChatroomMember] = {}
     rows = db.execute(
         select(Chatroom.external_id, ChatroomMember)
@@ -66,17 +98,105 @@ def _user_identities(db: Session, pairs: set[tuple[str, str]]) -> dict[tuple[str
         .where(ChatroomMember.member_external_id.in_(user_ids))
     ).all()
     for group_id, member in rows:
-        name = member.display_name or member.nickname
-        if name and not looks_like_raw_id(name):
-            members[(str(group_id), member.member_external_id)] = member
+        members[(str(group_id), member.member_external_id)] = member
+
     for group_id, user_id in pairs:
         member = members.get((group_id, user_id))
         contact = contacts.get(user_id)
-        if contact is not None:
-            result[(group_id, user_id)] = make_identity(user_id, contact.display_name or contact.name, contact.avatar_url)
-        elif member is not None:
-            result[(group_id, user_id)] = make_identity(user_id, member.display_name or member.nickname, _avatar_from_extra(member.extra_json))
+        ipad = ipad_friends.get(user_id)
+
+        contact_name = _clean_label(contact.name if contact else "")
+        contact_display = _clean_label(contact.display_name if contact else "")
+        ipad_name = _clean_label(ipad.name if ipad else "")
+        ipad_remark = _clean_label(ipad.remark if ipad else "")
+        ipad_display = _clean_label(ipad.display_name if ipad else "")
+        member_display = _clean_label(member.display_name if member else "")
+        member_nickname = _clean_label(member.nickname if member else "")
+
+        # 好友备注：企微/微桥在 display_name != name 时视为备注，iPad 渠道直接取 remark。
+        remark = (contact_display if contact_display and contact_display != contact_name else "") or ipad_remark
+        primary_name = (
+            contact_display
+            or contact_name
+            or ipad_remark
+            or ipad_display
+            or ipad_name
+            or member_display
+            or member_nickname
+        )
+        avatar_url = (
+            str(contact.avatar_url or "").strip() if contact else ""
+        ) or (
+            str(ipad.avatar_url or "").strip() if ipad else ""
+        ) or (
+            _avatar_from_extra(member.extra_json) if member else ""
+        )
+        alias = str((contact.alias if contact else "") or (ipad.alias if ipad else "") or "").strip()
+        role = str(member.role or "").strip().lower() if member else ""
+
+        if not primary_name and not avatar_url and not alias and not role:
+            continue
+
+        result[(group_id, user_id)] = {
+            "primary_name": primary_name,
+            "avatar_url": avatar_url,
+            "remark": remark,
+            "member_display": member_display,
+            "nickname": member_nickname or contact_name or ipad_name,
+            "alias": alias,
+            "role": role,
+            "role_label": ROLE_LABELS.get(role, ""),
+        }
     return result
+
+
+def _build_member_view(
+    profiles: dict[tuple[str, str], dict[str, Any]],
+    group_id: str,
+    user_id: str,
+    fallback_name: str | None,
+) -> dict[str, Any]:
+    """根据合并后的用户资料生成统一身份、核对副标签、微信号/ID 与角色标签。"""
+
+    profile = profiles.get((group_id, user_id)) or {}
+    identity = make_identity(
+        user_id,
+        profile.get("primary_name") or fallback_name or "",
+        profile.get("avatar_url") or "",
+    )
+    primary = identity["name"]
+
+    # 只挑一条与主名称不同的最高信息量副标签，既能区分重名成员，又避免卡片文字重复堆砌。
+    secondary_label = ""
+    candidates = (
+        ("备注", profile.get("remark") or ""),
+        ("群昵称", profile.get("member_display") or ""),
+        ("昵称", profile.get("nickname") or ""),
+    )
+    for prefix, value in candidates:
+        if value and value.casefold() != primary.casefold():
+            secondary_label = f"{prefix} · {value}"
+            break
+
+    alias = str(profile.get("alias") or "").strip()
+    account_handle = alias or (user_id if user_id and user_id != primary else "")
+    return {
+        "identity": identity,
+        "secondary_label": secondary_label,
+        "account_handle": account_handle,
+        "role": str(profile.get("role") or ""),
+        "role_label": str(profile.get("role_label") or ""),
+    }
+
+
+def _user_identities(db: Session, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """(群, 用户) -> 用户身份。供账单页等只需要基础身份结构的调用方复用。"""
+
+    profiles = _user_profiles(db, pairs)
+    return {
+        key: make_identity(key[1], info.get("primary_name") or "", info.get("avatar_url") or "")
+        for key, info in profiles.items()
+    }
 
 
 def _identity_for(resolved: dict[tuple[str, str], dict[str, Any]], group_id: str, user_id: str, fallback_name: str | None) -> dict[str, Any]:
@@ -117,17 +237,19 @@ def build_points_accounts(db: Session, *, keyword: str = "", group_id: str = "",
     paging = _page(total, page)
     accounts = db.scalars(stmt.order_by(PointsAccount.total_points.desc(), PointsAccount.id.asc()).offset(paging["offset"]).limit(PAGE_SIZE)).all()
     rooms = _room_names(db, {item.group_id for item in accounts})
-    resolved = _user_identities(db, {(item.group_id, item.user_id) for item in accounts})
-    rows = [
-        {
-            "identity": _identity_for(resolved, item.group_id, item.user_id, item.user_name),
-            "group": rooms.get(item.group_id) or make_identity(item.group_id, ""),
-            "group_id": item.group_id,
-            "user_id": item.user_id,
-            "points": int(item.total_points or 0),
-        }
-        for item in accounts
-    ]
+    profiles = _user_profiles(db, {(item.group_id, item.user_id) for item in accounts})
+    rows = []
+    for item in accounts:
+        member_view = _build_member_view(profiles, item.group_id, item.user_id, item.user_name)
+        rows.append(
+            {
+                **member_view,
+                "group": rooms.get(item.group_id) or make_identity(item.group_id, ""),
+                "group_id": item.group_id,
+                "user_id": item.user_id,
+                "points": int(item.total_points or 0),
+            }
+        )
     totals = db.execute(select(func.count(PointsAccount.id), func.coalesce(func.sum(PointsAccount.total_points), 0))).one()
     return {
         "rows": rows,
@@ -152,14 +274,24 @@ def _group_member_accounts(db: Session, *, group_id: str, keyword: str, page: in
                 select(ChatroomMember.member_external_id).where(ChatroomMember.chatroom_id == room.id, ChatroomMember.status != "left")
             ).all()
         }
-    resolved = _user_identities(db, {(group_id, uid) for uid in member_ids})
+    profiles = _user_profiles(db, {(group_id, uid) for uid in member_ids})
     group_identity = _room_names(db, {group_id}).get(group_id) or make_identity(group_id, "")
     rows = []
     for uid in member_ids:
-        identity = _identity_for(resolved, group_id, uid, names.get(uid))
-        if keyword and keyword.lower() not in f"{identity['name']} {uid}".lower():
+        member_view = _build_member_view(profiles, group_id, uid, names.get(uid))
+        identity = member_view["identity"]
+        haystack = f"{identity['name']} {member_view['secondary_label']} {member_view['account_handle']} {uid}".lower()
+        if keyword and keyword.lower() not in haystack:
             continue
-        rows.append({"identity": identity, "group": group_identity, "group_id": group_id, "user_id": uid, "points": balances.get(uid, 0)})
+        rows.append(
+            {
+                **member_view,
+                "group": group_identity,
+                "group_id": group_id,
+                "user_id": uid,
+                "points": balances.get(uid, 0),
+            }
+        )
     # 有积分的在前,同分按昵称排,翻页稳定。
     rows.sort(key=lambda item: (-item["points"], item["identity"]["name"]))
     paging = _page(len(rows), page)

@@ -9,8 +9,8 @@ import markdown
 from app.services.web_screenshots import ScreenshotRequest, capture_screenshot
 
 
-async def md_str_to_html_content(md_content: str) -> str:
-    """保留现有 Markdown 卡片排版，具体网页渲染统一交给公共截图服务。"""
+def render_markdown_html(md_content: str) -> str:
+    """同步生成统一 Markdown 卡片 HTML，供同步插件与异步入口共用，避免重复维护排版。"""
     html_body = markdown.markdown(md_content, extensions=["extra", "codehilite"])
     css = """
     <style>
@@ -127,6 +127,11 @@ async def md_str_to_html_content(md_content: str) -> str:
       </div>
     </body>
     </html>"""
+
+
+async def md_str_to_html_content(md_content: str) -> str:
+    """异步适配入口，复用同步 Markdown HTML 排版函数。"""
+    return render_markdown_html(md_content)
 
 
 async def html_to_image(html_content: str, output_image: str) -> None:

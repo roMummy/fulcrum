@@ -128,4 +128,6 @@ def poll_notifications(db, request):
         saved["seen"] = dict(sorted(seen.items(), key=lambda pair: int(pair[0].split(":")[1]))[-500:])
         row.notification_json = json.dumps(saved, ensure_ascii=False, sort_keys=True)
     db.flush()
-    return PluginExecutionResult(ok=True, status="completed", message=f"电影状态检查完成，已排队 {queued} 条通知。")
+    # 本轮巡检未产生任何新通知时返回 idle，避免 5 分钟定时空转虚增插件调用次数。
+    status = "completed" if queued > 0 else "idle"
+    return PluginExecutionResult(ok=True, status=status, message=f"电影状态检查完成，已排队 {queued} 条通知。")

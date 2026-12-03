@@ -216,15 +216,16 @@ def test_group_plugin_cards_save_refresh_and_restore(group_settings_context, gro
         page.evaluate('window.scrollTo(0, 0)')
         page.screenshot(path=str(directory / f'plugin-detail-{width}-compact.png'), full_page=True)
         page.goto(url.replace('tab=plugins', 'tab=features'))
-        for toggle in page.locator('[data-gf-toggle]').all():
-            if toggle.get_attribute('aria-expanded') != 'true':
-                toggle.click()
-        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-        # 原来“开关跟着文字走”的断言已被用户替换：现在按所属行的右侧基准对齐。
+        # 群功能采用主从工作台(桌面单选展示右侧配置、窄屏互斥手风琴)，逐项切换检查头对齐、无溢出和内嵌开关对齐。
         for feature_card in page.locator('[data-gf-card]').all():
             _assert_card_actions_align_right(feature_card)
-        for switch in page.locator('.gf-switch-list .config-switch').all():
-            _assert_switch_content_alignment(switch)
+            toggle = feature_card.locator('[data-gf-toggle]')
+            if toggle.count():
+                if toggle.get_attribute('aria-expanded') != 'true':
+                    toggle.click()
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                for switch in feature_card.locator('.gf-switch-list .config-switch').all():
+                    _assert_switch_content_alignment(switch)
         page.evaluate('window.scrollTo(0, 0)')
         page.screenshot(path=str(directory / f'group-features-{width}-compact.png'), full_page=True)
         # 手机最后一个入口必须能在导航自身滚动后访问，不能因裁切而不可点击。
@@ -234,6 +235,73 @@ def test_group_plugin_cards_save_refresh_and_restore(group_settings_context, gro
         expect(page.locator('.chatroom-tabs [aria-current="page"]')).to_have_text('资料')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=str(directory / f'group-profile-{width}.png'), full_page=True)
+        assert not errors
+    finally:
+        context.close()
+
+
+def test_trigger_rules_inline_workbench_create_edit_toggle_delete(group_settings_context, group_settings_server, browser, monkeypatch):
+    """在群功能主从工作台右栏内原地完成触发规则的新建、编辑、启停与删除，不跳离群功能页。"""
+
+    import app.web.group_triggers as group_triggers_web
+
+    client, ids = group_settings_context
+    monkeypatch.setattr(group_triggers_web, 'TenantSessionLocal', ids['factory'])
+    _login(client, 'operator')
+    directory = Path(os.environ.get('QA_SCREENSHOT_DIR', '.run/group-plugin-settings'))
+    directory.mkdir(parents=True, exist_ok=True)
+    context = browser.new_context(viewport={'width': 1440, 'height': 960}, reduced_motion='reduce')
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('requestfailed', lambda request: errors.append(f'{request.method} {request.url}: {request.failure}'))
+    try:
+        url = f"{group_settings_server}/channels/{ids['channel_id']}/chatrooms/{ids['room']}?tab=features"
+        page.goto(url)
+        trigger_card = page.locator('[data-gf-key="trigger_reply"]')
+        trigger_card.locator('[data-gf-toggle]').click()
+        expect(trigger_card.locator('[data-tr-panel]')).to_contain_text('还没有触发规则')
+        expect(trigger_card.locator('[data-gf-meta]')).to_have_text('0 条')
+
+        # 打开右栏内嵌新建表单，URL 保持在 ?tab=features
+        trigger_card.locator('[data-tr-open-form]').click()
+        form = trigger_card.locator('[data-tr-inline-form]')
+        expect(form).to_be_visible()
+        assert '?tab=features' in page.url
+        page.evaluate('window.scrollTo(0, 0)')
+        page.screenshot(path=str(directory / 'triggers-inline-form-1440.png'), full_page=True)
+
+        # 原地保存规则，检查右栏列表与左栏计数实时刷新
+        form.locator('input[name="name"]').fill('拍一拍打招呼')
+        form.locator('textarea[name="a0__text__content"]').fill('你好 {sender_name}，欢迎来聊！')
+        form.locator('button[type="submit"]').click()
+        expect(trigger_card.locator('[data-tr-rule-item]')).to_have_count(1)
+        expect(trigger_card.locator('[data-tr-panel]')).to_contain_text('拍一拍打招呼')
+        expect(trigger_card.locator('[data-gf-meta]')).to_have_text('1 条')
+        assert '?tab=features' in page.url
+        page.evaluate('window.scrollTo(0, 0)')
+        page.screenshot(path=str(directory / 'triggers-inline-list-1440.png'), full_page=True)
+
+        # 原地编辑并保存
+        trigger_card.locator('[data-tr-rule-item] [data-tr-open-form]').click()
+        edit_form = trigger_card.locator('[data-tr-inline-form]')
+        expect(edit_form.locator('input[name="name"]')).to_have_value('拍一拍打招呼')
+        edit_form.locator('input[name="name"]').fill('拍一拍随机回应')
+        edit_form.locator('button[type="submit"]').click()
+        expect(trigger_card.locator('[data-tr-panel]')).to_contain_text('拍一拍随机回应')
+        expect(trigger_card.locator('[data-gf-meta]')).to_have_text('1 条')
+
+        # 原地启停开关
+        rule_switch = trigger_card.locator('[data-tr-rule-switch]')
+        rule_switch.uncheck()
+        expect(trigger_card.locator('[data-tr-rule-item]')).to_have_class('tr-inline-item is-off')
+
+        # 原地删除（走统一 appDialog 确认弹窗）
+        trigger_card.locator('[data-tr-delete-url]').click()
+        page.locator('dialog.app-dialog [data-role="confirm"]').click()
+        expect(trigger_card.locator('[data-tr-panel]')).to_contain_text('还没有触发规则')
+        expect(trigger_card.locator('[data-gf-meta]')).to_have_text('0 条')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         assert not errors
     finally:
         context.close()

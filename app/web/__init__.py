@@ -5,6 +5,7 @@
 分别演进，同时继续共享底层密码、数据库会话和 CSRF 服务。
 """
 
+from app.web.group_relays import router as group_relays_router
 from app.web.group_triggers import router as group_triggers_router
 from app.web.guess_image import router as guess_image_router
 from app.web.platform_auth import router as platform_auth_router
@@ -22,6 +23,7 @@ from app.web.tenant_admin import router as tenant_admin_router
 from app.web.ai_providers import router as ai_providers_router
 
 __all__ = [
+    "group_relays_router",
     "group_triggers_router",
     "guess_image_router",
     "platform_admin_router",

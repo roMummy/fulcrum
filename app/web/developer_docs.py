@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from app.core.application import APP_REPOSITORY_URL
 from app.web.auth_common import TENANT_CSRF_COOKIE, TENANT_LOGOUT_PATH, TENANT_PASSWORD_PATH
 from app.web.tenant_navigation import build_tenant_navigation
 
@@ -25,7 +26,7 @@ DOCUMENT_PATH = DOCS_ROOT / "bridge-api.md"
 PLUGIN_DOCUMENT_PATH = DOCS_ROOT / "plugin-development.md"
 # 标准示例插件:随仓库维护的一个完整可安装的插件目录,文档中心把它打成 zip 提供下载
 PLUGIN_TEMPLATE_DIR = DOCS_ROOT / "plugin-template" / "hello_plugin"
-SOURCE_REPOSITORY = "https://github.com/liu-x-x-lab/fulcrum"
+SOURCE_REPOSITORY = APP_REPOSITORY_URL
 
 
 class _DocumentLinks(Treeprocessor):

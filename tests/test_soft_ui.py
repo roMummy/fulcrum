@@ -7,6 +7,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STYLE_PATH = PROJECT_ROOT / "app/static/css/style.css"
+GLISSE_STYLE_PATH = PROJECT_ROOT / "app/static/css/glisse.css"
+GLISSE_SCRIPT_PATH = PROJECT_ROOT / "app/static/js/glisse-engine.js"
 FONT_STYLE_PATH = PROJECT_ROOT / "app/static/css/fonts.css"
 MARKETING_SCRIPT_PATH = PROJECT_ROOT / "app/static/js/marketing.js"
 BRAND_MARK_PATH = PROJECT_ROOT / "app/static/brand-mark.svg"
@@ -27,28 +29,39 @@ def _read_css_rule(stylesheet: str, selector: str) -> str:
 
 
 def test_soft_ui_tokens_and_forbidden_visual_patterns() -> None:
-    """全站必须使用已确认的 Soft UI 色板、圆角表面与紧凑后台间距。
+    """全站必须使用已确认的 Glisse Liquid Glass 令牌体系、双模主题与紧凑后台间距。
 
-    这里约束产品级视觉基础，不枚举每个业务组件的像素值。白色表面与柔影承担信息结构，
-    靛紫用于品牌和交互，语义色用于运行状态；旧高饱和色和粗黑边界不能通过局部
-    页面重新引入。
+    这里约束产品级视觉基础，不枚举每个业务组件的像素值。glisse.css 负责提供
+    --lg-* 光学材质与深浅双模语义令牌，并内置透明降级、高对比度与减少动效偏好；
+    旧高饱和色与粗黑顶条不能重新引入。
     """
 
     stylesheet = _read_project_file(STYLE_PATH)
+    glisse_stylesheet = _read_project_file(GLISSE_STYLE_PATH)
+    glisse_script = _read_project_file(GLISSE_SCRIPT_PATH)
     font_stylesheet = _read_project_file(FONT_STYLE_PATH)
 
+    assert '@import url("./glisse.css' in stylesheet
+    assert "--space-section: 20px;" in stylesheet
+
     for required_token in (
-        "--bg: #f5f6fa;",
-        "--surface: #ffffff;",
-        "--surface-muted: #f1f5f9;",
-        "--text: #1f2937;",
-        "--signal: #6366f1;",
-        "--info: #496ba8;",
-        "--warning: #a66416;",
-        "--radius-lg: 20px;",
-        "--space-section: 20px;",
+        "--lg-glass:",
+        "--lg-surface:",
+        "--lg-fill:",
+        "--lg-on:",
+        "--lg-destructive:",
+        "--lg-rim-shine:",
+        "--bg: #eef2fa;",
+        "--bg: #0c101b;",
+        '--radius-lg: 22px;',
+        "prefers-reduced-transparency: reduce",
+        "prefers-contrast: more",
+        "prefers-reduced-motion: reduce",
     ):
-        assert required_token in stylesheet
+        assert required_token in glisse_stylesheet
+
+    assert "window.fulcrumTheme" in glisse_script
+    assert "feDisplacementMap" in glisse_script
 
     # 字体资源必须随应用发布，不能继续依赖运行设备是否预装 Avenir、苹方或思源黑体。
     assert 'font-family: "Albert Sans";' in font_stylesheet
@@ -64,17 +77,16 @@ def test_soft_ui_tokens_and_forbidden_visual_patterns() -> None:
     for forbidden_pattern in (
         "#ff0000",
         "#0a0a0a",
-        "backdrop-filter:",
         "border-top: 4px solid",
     ):
         assert forbidden_pattern not in stylesheet
 
 
 def test_backend_shell_uses_soft_top_navigation_and_keeps_platform_identity_separate() -> None:
-    """双后台必须共享紧凑顶部导航，同时保留平台与企业身份边界。
+    """双后台必须共享悬浮液态玻璃顶部导航，同时保留平台与企业身份边界。
 
-    桌面侧栏会长期占用业务工作区，且和移动顶部栏形成两套结构。本轮统一为顶部
-    导航后，只允许保留一套导航数据和一个响应式壳层，避免后续入口在两处产生差异。
+    桌面与移动端统一复用同一份服务端导航数据和响应式壳层，配备环境光背景层、
+    Glisse 光学引擎脚本与深浅主题切换入口，避免入口在两处产生漂移。
     """
 
     base_template = _read_project_file(TEMPLATE_ROOT / "base.html")
@@ -82,40 +94,44 @@ def test_backend_shell_uses_soft_top_navigation_and_keeps_platform_identity_sepa
     stylesheet = _read_project_file(STYLE_PATH)
 
     for required_class in (
+        'class="lg-ambient-backdrop"',
+        'data-glisse-backdrop=""',
         'class="app-topbar"',
         'class="app-primary-nav"',
         'class="app-main"',
         'class="page-header"',
+        'data-theme-toggle',
     ):
         assert required_class in base_template
 
+    assert "/static/js/glisse-engine.js" in base_template
+    assert 'localStorage.getItem("fulcrum-theme")' in base_template
     assert 'class="nav-more"' in base_template
     assert 'class="account-menu nav-more"' in base_template
     assert 'class="app-sidebar"' not in base_template
     assert "企业工作台" in base_template
     assert "平台管理后台" in platform_template
     assert "request.url.path.startswith('/platform')" in base_template
-    assert '<meta name="theme-color" content="#f5f6fa" />' in base_template
+    assert '<meta name="theme-color" content="#eef2fa" />' in base_template
 
-    # 规约明确后台内容优先：收紧页头、拓宽工作区，导航通过浅色选中面表达当前位置。
-    topbar_rule = _read_css_rule(stylesheet, ".app-topbar")
+    # 悬浮玻璃顶栏由 .app-topbar-inner 承载材质与投影，页面内容在下方自然滚动穿过。
     topbar_inner_rule = _read_css_rule(stylesheet, ".app-topbar-inner")
     workspace_rule = _read_css_rule(stylesheet, ".workspace")
     page_header_rule = _read_css_rule(stylesheet, ".page-header")
     active_nav_rule = _read_css_rule(stylesheet, ".nav-link.active")
 
-    assert "background: var(--surface);" in topbar_rule
-    assert "box-shadow:" in topbar_rule
-    assert "min-height: 64px;" in topbar_inner_rule
+    assert "background-color: var(--lg-glass);" in topbar_inner_rule
+    assert "border-radius: 22px;" in topbar_inner_rule
+    assert "min-height: 58px;" in topbar_inner_rule
     assert "padding: 24px 0 40px;" in workspace_rule
     assert "margin-bottom: 20px;" in page_header_rule
     assert "border-bottom:" not in page_header_rule
-    assert "color: var(--primary-strong);" in active_nav_rule
+    assert "color: var(--primary);" in active_nav_rule
     assert ".nav-link.active::after" not in stylesheet
 
 
 def test_marketing_and_auth_pages_use_soft_surfaces_and_preserve_accessibility_contracts() -> None:
-    """营销与认证页面必须使用统一的柔和视觉，并保留真实产品与表单语义。"""
+    """营销与认证页面必须共享 Glisse 液态玻璃壳层，并保留真实产品与表单语义。"""
 
     marketing_home = _read_project_file(TEMPLATE_ROOT / "marketing_home.html")
     marketing_base = _read_project_file(TEMPLATE_ROOT / "marketing_base.html")
@@ -129,17 +145,23 @@ def test_marketing_and_auth_pages_use_soft_surfaces_and_preserve_accessibility_c
     assert 'class="marketing-hero-signal"' in marketing_home
     assert 'class="marketing-hero-copy"' in marketing_home
     assert "/static/js/marketing.js" in marketing_base
+    assert "/static/js/glisse-engine.js" in marketing_base
+    assert 'data-glisse-backdrop=""' in marketing_base
+    assert "data-theme-toggle" in marketing_base
     assert "yaoshu-console.webp" not in marketing_home
     assert "marketing-product-visual" not in marketing_home
     assert marketing_home.count("<h1>") == 1
     assert "<h1>Fulcrum</h1>" in marketing_home
     assert "marketing-hero-content" not in marketing_home
     assert 'role="alert"' in marketing_base
-    assert '<meta name="theme-color" content="#f5f6fa" />' in marketing_base
+    assert '<meta name="theme-color" content="#eef2fa" />' in marketing_base
     assert "{% extends 'auth_base.html' %}" in enterprise_login
     assert "{% extends 'auth_base.html' %}" in register
     auth_base = _read_project_file(TEMPLATE_ROOT / "auth_base.html")
     auth_fields = _read_project_file(TEMPLATE_ROOT / "_auth_fields.html")
+    assert "/static/js/glisse-engine.js" in auth_base
+    assert 'data-glisse-backdrop=""' in auth_base
+    assert "data-theme-toggle" in auth_base
     assert 'role="alert"' in auth_base
     assert 'aria-live="polite"' in auth_base
     assert 'autocomplete="username"' in enterprise_login

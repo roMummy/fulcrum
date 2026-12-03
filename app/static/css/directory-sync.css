@@ -6,8 +6,11 @@
   padding: 16px 20px;
   color: var(--text);
   background: var(--surface);
+  -webkit-backdrop-filter: blur(18px) saturate(1.45);
+  backdrop-filter: blur(18px) saturate(1.45);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
 }
 .directory-sync-monitor[data-state="success"] { --sync-color: var(--success); --sync-soft: var(--success-soft); }
 .directory-sync-monitor[data-state="error"] { --sync-color: var(--danger); --sync-soft: var(--danger-soft); }

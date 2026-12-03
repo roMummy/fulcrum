@@ -1,5 +1,4 @@
 {% extends 'base.html' %}
-{% from '_identity.html' import identity %}
 {# 积分管理:先在列表里选到某个人,再对他调整积分。选了群则列出该群全部成员。 #}
 {% block hero_actions %}
 <div class="chip-row">
@@ -15,7 +14,7 @@
         {% for item in groups %}<option value="{{ item.id }}" {% if directory.group_id == item.id %}selected{% endif %}>{{ item.name }}</option>{% endfor %}
       </select>
     </label>
-    <label><span>搜索成员</span><input type="search" name="q" value="{{ directory.keyword }}" placeholder="昵称" /></label>
+    <label><span>搜索成员</span><input type="search" name="q" value="{{ directory.keyword }}" placeholder="昵称、群昵称或微信号" /></label>
     <div class="form-actions-inline">
       <button class="btn btn-icon" type="submit" title="搜索" aria-label="搜索"><span class="i i-search" aria-hidden="true"></span></button>
       {% if directory.keyword %}<a class="btn btn-ghost btn-icon" href="/points?group_id={{ directory.group_id|urlencode }}" title="清除" aria-label="清除"><span class="i i-x" aria-hidden="true"></span></a>{% endif %}
@@ -23,27 +22,52 @@
   </form>
 
   {% if directory.rows %}
-  {# 积分账户采用紧凑小卡片网格（一行多张），调整积分与账单使用图标按钮以保持紧凑。 #}
-  <div class="compact-card-grid points-card-grid">
+  {# 积分账户参考好友页竖向紧凑小卡片：大头像独立成行，主昵称 + 备注/群昵称或微信号二次核对，积分醒目居中，操作放底栏。 #}
+  <div class="compact-card-grid contact-card-grid points-card-grid">
     {% for item in directory.rows %}
-    <article class="compact-card points-card">
-      <div class="compact-card-head">
-        <div class="compact-card-identity">{{ identity(item.identity, 'sm') }}</div>
-        <div class="points-card-score"><strong>{{ item.points }}</strong><small>积分</small></div>
-      </div>
-      {% if not directory.group_id %}
-      <div class="points-card-group">{{ identity(item.group, 'sm', false) }}</div>
+    <article class="contact-card points-card">
+      {% if item.role_label %}
+      <span class="points-card-role">{{ item.role_label }}</span>
       {% endif %}
-      <div class="compact-card-footer">
-        <span class="muted-text" style="font-size:12px;">{{ item.group.name if directory.group_id else '账户操作' }}</span>
+      <div class="contact-card-avatar-row">
+        <span class="contact-card-avatar">
+          {% if item.identity.avatar_url %}
+          <img src="{{ item.identity.avatar_url }}" alt="{{ item.identity.name }}" loading="lazy" referrerpolicy="no-referrer" />
+          {% else %}
+          <span>{{ item.identity.initial }}</span>
+          {% endif %}
+        </span>
+      </div>
+      <h3 class="contact-card-nickname" title="{{ item.identity.name }}">{{ item.identity.name }}</h3>
+      <div class="contact-card-remark points-card-sub">
+        {% if item.secondary_label %}
+        <span class="points-card-pill" title="{{ item.secondary_label }}">{{ item.secondary_label }}</span>
+        {% elif item.account_handle %}
+        <span class="points-card-uid" title="{{ item.account_handle }}">{{ item.account_handle }}</span>
+        {% else %}
+        <span class="points-card-uid">-</span>
+        {% endif %}
+      </div>
+      <div class="contact-card-metrics points-card-metrics">
+        <span>积分 <strong class="{% if item.points > 0 %}is-positive{% endif %}">{{ item.points }}</strong></span>
+      </div>
+      <div class="contact-card-footer">
+        {% if not directory.group_id %}
+        <span class="contact-card-channel-foot" title="{{ item.group.name }}">{{ item.group.name }}</span>
+        {% elif item.secondary_label and item.account_handle %}
+        <span class="contact-card-channel-foot points-card-handle-foot" title="微信号 / ID：{{ item.account_handle }}">{{ item.account_handle }}</span>
+        {% else %}
+        <span class="contact-card-channel-foot" title="{{ item.group.name }}">{{ item.group.name }}</span>
+        {% endif %}
         <div class="compact-card-actions">
           <button class="btn btn-small btn-icon" type="button" data-points-adjust
             data-user-id="{{ item.user_id }}" data-group-id="{{ item.group_id }}"
             data-name="{{ item.identity.name }}" data-wxid="{{ item.identity.external_id if item.identity.show_id else '' }}"
+            data-secondary="{{ item.secondary_label }}" data-handle="{{ item.account_handle }}"
             data-avatar="{{ item.identity.avatar_url }}" data-initial="{{ item.identity.initial }}"
             data-group-name="{{ item.group.name }}" data-points="{{ item.points }}"
-            title="调整积分" aria-label="调整积分"><span class="i i-edit" aria-hidden="true"></span></button>
-          <a class="btn btn-small btn-secondary btn-icon" href="/points/ledger?group_id={{ item.group_id|urlencode }}&q={{ item.user_id|urlencode }}&return_to={{ current_list_url|urlencode }}" title="查看账单" aria-label="查看账单"><span class="i i-wallet" aria-hidden="true"></span></a>
+            title="调整积分" aria-label="调整 {{ item.identity.name }} 的积分"><span class="i i-edit" aria-hidden="true"></span></button>
+          <a class="btn btn-small btn-secondary btn-icon" href="/points/ledger?group_id={{ item.group_id|urlencode }}&q={{ item.user_id|urlencode }}&return_to={{ current_list_url|urlencode }}" title="查看账单" aria-label="查看 {{ item.identity.name }} 的账单"><span class="i i-wallet" aria-hidden="true"></span></a>
         </div>
       </div>
     </article>
@@ -83,20 +107,6 @@
     </form>
   </div>
 </dialog>
-<style>
-  .points-target { display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 16px; background: var(--surface-soft); border: 1px solid var(--border); border-radius: var(--radius-md); }
-  .points-target .identity-text { flex: 1; min-width: 0; display: grid; }
-  .points-target-balance { display: grid; text-align: right; }
-  .points-target-balance small { color: var(--text-soft); font-size: 12px; }
-  .points-target-balance strong { font-size: 22px; line-height: 1.1; }
-  .points-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 0; padding: 3px; background: var(--surface-soft); border: 1px solid var(--border); border-radius: var(--radius-md); }
-  .points-mode-option { display: block; position: relative; }
-  .points-mode-option input { position: absolute; opacity: 0; pointer-events: none; }
-  .points-mode-option span { display: block; padding: 8px 0; text-align: center; border-radius: calc(var(--radius-md) - 2px); cursor: pointer; color: var(--text-soft); transition: background-color 200ms ease, color 200ms ease; }
-  .points-mode-option input:checked + span { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-soft); }
-  .points-mode-option input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 1px; }
-  @media (max-width: 560px) { .points-adjust-form { grid-template-columns: 1fr; } }
-</style>
 <script>
   (() => {
     const dialog = document.getElementById("points-adjust-modal");
@@ -110,7 +120,8 @@
         // 每次打开生成新的随机令牌:同一次提交重复点击只记一笔,下一次调整是新令牌。
         $("pa-token").value = (window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/-/g, "");
         $("pa-name").textContent = d.name;
-        $("pa-sub").textContent = [d.wxid, d.groupName].filter(Boolean).join(" · ");
+        // 在弹窗二次核对行同时展示备注/群昵称、微信号/ID 与所在群，避免误发给重名成员。
+        $("pa-sub").textContent = [d.secondary, d.handle || d.wxid, d.groupName].filter(Boolean).join(" · ");
         $("pa-balance").textContent = d.points;
         const avatar = $("pa-avatar");
         avatar.innerHTML = "";

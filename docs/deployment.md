@@ -188,6 +188,8 @@ The default compose stack starts:
 
 网页截图统一使用独立 Kitesurf，主应用镜像不再安装 Chromium 或 Playwright。升级前须同步已经迁移的私有插件源码，并完成上述交付检查；私有插件不计入公开目录数量，但同样检查其入口和辅助代码，不能自行启动浏览器。启用了截图服务的环境还须按 `deploy/kitesurf/README.md` 合并应用网络覆盖文件再重建 app。
 
+平台管理员可在 `/platform/operations/components` 查看并启停 Kitesurf 与 Hindsight。组件地址仍由部署环境提供；启用前页面会执行健康检查，停用只关闭应用对对应平台能力的新调用，不会删除服务容器或历史数据。
+
 本轮开放接口扩展对应 Alembic 迁移 `20261108_0021`，包含套餐开放应用、渠道、调用、消息和媒体额度字段，以及 `open_api_usage_records` 月度账本。迁移前先确认当前 revision，再执行 `alembic upgrade head`；迁移成功后才替换应用进程。该迁移不会删除历史订单、订阅、渠道或消息记录。
 
 部署主机如果还运行旧 `8180` 服务，不得执行整组 Compose 重启或端口清理；上线后必须单独确认旧服务仍然可用。

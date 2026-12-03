@@ -1,15 +1,24 @@
+{% from '_project_footer.html' import app_footer %}
 <!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#f5f6fa" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#eef2fa" />
+  {# 在首绘前同步本地主题偏好，防止深色模式刷新时出现浅色闪屏。 #}
+  <script>
+    try {
+      var t = localStorage.getItem("fulcrum-theme");
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
   {# 页面脚本(fetch)提交时放进 X-CSRF-Token 请求头的令牌 #}
   <meta name="csrf-token" content="{{ csrf_token|default('', true) }}" />
   <title>{{ page_title }} - Fulcrum</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/css/style.css?v=20261130b" />
-  <link rel="stylesheet" href="/static/css/icons.css" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261201e" />
+  <link rel="stylesheet" href="/static/css/icons.css?v=20261201b" />
   <link rel="stylesheet" href="/static/css/directory-sync.css" />
 </head>
 {# 首次安装页保留设置壳；企业与平台登录统一由 auth_base 提供视觉结构。 #}
@@ -17,6 +26,8 @@
 {% set is_platform_area = request.url.path.startswith('/platform') %}
 {% set backend_home_href = '/platform/dashboard' if is_platform_area else '/dashboard' %}
 <body class="{% if request.url.path in auth_shell_paths %}auth-shell{% else %}app-shell{% if is_platform_area %} app-shell-platform{% endif %}{% endif %}">
+  {# Glisse 环境光氛围背景层：为悬浮液态玻璃提供真实可折射的光色层次，不拦截任何交互事件。 #}
+  <div class="lg-ambient-backdrop" data-glisse-backdrop="" aria-hidden="true"></div>
   <a class="skip-link" href="#main-content">跳到主内容</a>
   {% if request.url.path in auth_shell_paths %}
   <main class="auth-layout" id="main-content" tabindex="-1">
@@ -62,32 +73,39 @@
           {% endif %}
         </nav>
 
-        {% if current_user %}
-        <details class="account-menu nav-more">
-          <summary class="account-menu-trigger" aria-label="打开账号菜单">
-            <span class="account-avatar" aria-hidden="true">{{ current_user.display_name[:1] }}</span>
-            <span class="account-summary">
-              <strong>{{ current_user.display_name }}</strong>
-              <small>{% if is_platform_area %}平台员工{% else %}企业账号{% endif %}</small>
-            </span>
-          </summary>
-          <div class="nav-popover account-menu-panel">
-            <div class="account-menu-identity">
-              <strong>{{ current_user.display_name }}</strong>
-              <span>{{ current_user.role }}</span>
+        <div class="app-topbar-tools">
+          <button class="theme-toggle-btn" type="button" data-theme-toggle aria-label="切换深浅色外观" title="切换深浅色外观">
+            <svg class="theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.8 6.8 0 0 0 9.8 9.8Z" /></svg>
+            <svg class="theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" /></svg>
+          </button>
+
+          {% if current_user %}
+          <details class="account-menu nav-more">
+            <summary class="account-menu-trigger" aria-label="打开账号菜单">
+              <span class="account-avatar" aria-hidden="true">{{ current_user.display_name[:1] }}</span>
+              <span class="account-summary">
+                <strong>{{ current_user.display_name }}</strong>
+                <small>{% if is_platform_area %}平台员工{% else %}企业账号{% endif %}</small>
+              </span>
+            </summary>
+            <div class="nav-popover account-menu-panel">
+              <div class="account-menu-identity">
+                <strong>{{ current_user.display_name }}</strong>
+                <span>{{ current_user.role }}</span>
+              </div>
+              {% for item in account_nav_items|default([]) %}
+              <a class="nav-popover-link{% if item.active %} active{% endif %}" href="{{ item.href }}">{{ item.label }}</a>
+              {% endfor %}
+              <a class="nav-popover-link" href="{{ password_action|default('/profile/password', true) }}">账号安全</a>
+              {# 注销会销毁数据库会话，必须提交当前会话配套的 CSRF 原始值，不能改成普通链接。 #}
+              <form method="post" action="{{ logout_action|default('/logout', true) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token|default('', true) }}" />
+                <button class="nav-popover-link account-logout" type="submit">退出登录</button>
+              </form>
             </div>
-            {% for item in account_nav_items|default([]) %}
-            <a class="nav-popover-link{% if item.active %} active{% endif %}" href="{{ item.href }}">{{ item.label }}</a>
-            {% endfor %}
-            <a class="nav-popover-link" href="{{ password_action|default('/profile/password', true) }}">账号安全</a>
-            {# 注销会销毁数据库会话，必须提交当前会话配套的 CSRF 原始值，不能改成普通链接。 #}
-            <form method="post" action="{{ logout_action|default('/logout', true) }}">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token|default('', true) }}" />
-              <button class="nav-popover-link account-logout" type="submit">退出登录</button>
-            </form>
-          </div>
-        </details>
-        {% endif %}
+          </details>
+          {% endif %}
+        </div>
 
         {# 移动端菜单按钮使用稳定三线图形，不在狭窄顶部栏重复显示文字标签。 #}
         <label class="app-nav-trigger" for="app-nav-toggle" aria-label="展开或收起导航"><span></span><span></span><span></span></label>
@@ -128,6 +146,7 @@
   {% if request.url.path not in auth_shell_paths %}
       </main>
     </div>
+    {{ app_footer(request.state.project_info|default(none, true)) }}
   </div>
   {% endif %}
   <script>
@@ -269,6 +288,8 @@
       });
     })();
   </script>
+  {# Glisse Liquid Glass 光学边缘、实时折射、弹簧按压与深浅主题引擎。 #}
+  <script src="/static/js/glisse-engine.js?v=20261201b" defer></script>
   {# 全局下拉框增强:把原生 select 升级为统一调性的自绘下拉,表单与 change 事件保持原生行为。 #}
   {# 统一弹窗:appDialog.confirm / alert 与 data-confirm-* 声明式确认,替代浏览器默认弹窗。 #}
   <script src="/static/js/dialog.js" defer></script>

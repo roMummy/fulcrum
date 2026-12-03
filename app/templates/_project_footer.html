@@ -1,0 +1,111 @@
+{# 全站共享开源项目页脚组件：统一展示 Fulcrum 版本、开源协议说明与 GitHub 仓库入口。
+   优先读取 request.state.project_info，未经过 app.main 中间件的模板单测则使用一致的默认元数据。 #}
+{% macro github_icon() -%}
+<svg class="project-gh-icon" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+  <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+</svg>
+{%- endmacro %}
+
+{% macro app_footer(info=None) %}
+{% set p = info if info else {} %}
+{% set name = p.get('name', 'Fulcrum') %}
+{% set version = p.get('version', '1.0.0') %}
+{% set commit = p.get('commit', '') %}
+{% set repo = p.get('repository_url', 'https://github.com/liu-x-x-lab/fulcrum') %}
+{% set slug = p.get('repository_slug', 'liu-x-x-lab/fulcrum') %}
+{% set license_name = p.get('license_name', 'Apache-2.0') %}
+{% set license_url = p.get('license_url', repo ~ '/blob/main/LICENSE') %}
+{% set releases_url = p.get('releases_url', repo ~ '/releases') %}
+{% set issues_url = p.get('issues_url', repo ~ '/issues') %}
+<footer class="app-footer" aria-label="项目与开源信息">
+  <div class="app-footer-inner">
+    <div class="app-footer-brand">
+      <img class="app-footer-mark" src="/static/favicon.svg" width="18" height="18" alt="" aria-hidden="true" />
+      <strong class="app-footer-name">{{ name }}</strong>
+      <a class="project-version-badge" href="{{ releases_url }}" target="_blank" rel="noopener noreferrer" title="查看版本发布记录">v{{ version }}{% if commit %}<span class="project-commit"> · {{ commit }}</span>{% endif %}</a>
+      <span class="app-footer-sep" aria-hidden="true">·</span>
+      <span class="app-footer-desc">开源多租户机器人运营平台，基于 <a href="{{ license_url }}" target="_blank" rel="noopener noreferrer">{{ license_name }}</a> 协议开源</span>
+    </div>
+    <nav class="app-footer-links" aria-label="开源项目链接">
+      <a class="project-gh-link" href="{{ repo }}" target="_blank" rel="noopener noreferrer">{{ github_icon() }}<span>{{ slug }}</span></a>
+      <a href="{{ releases_url }}" target="_blank" rel="noopener noreferrer">更新日志</a>
+      <a href="{{ issues_url }}" target="_blank" rel="noopener noreferrer">问题反馈</a>
+      <a href="{{ license_url }}" target="_blank" rel="noopener noreferrer">{{ license_name }}</a>
+    </nav>
+  </div>
+</footer>
+{% endmacro %}
+
+{% macro marketing_footer(info=None) %}
+{% set p = info if info else {} %}
+{% set name = p.get('name', 'Fulcrum') %}
+{% set version = p.get('version', '1.0.0') %}
+{% set commit = p.get('commit', '') %}
+{% set tagline = p.get('tagline', '开源多租户全渠道机器人运营平台') %}
+{% set notice = p.get('open_source_notice', '遵循 Apache-2.0 协议开源，支持免费自托管、二次开发与商业使用。') %}
+{% set repo = p.get('repository_url', 'https://github.com/liu-x-x-lab/fulcrum') %}
+{% set slug = p.get('repository_slug', 'liu-x-x-lab/fulcrum') %}
+{% set license_name = p.get('license_name', 'Apache-2.0') %}
+{% set license_url = p.get('license_url', repo ~ '/blob/main/LICENSE') %}
+{% set releases_url = p.get('releases_url', repo ~ '/releases') %}
+{% set issues_url = p.get('issues_url', repo ~ '/issues') %}
+<footer class="marketing-footer" aria-label="站点页脚与开源信息">
+  <div class="marketing-footer-inner">
+    <div class="marketing-footer-main">
+      <div class="marketing-footer-about">
+        <div class="marketing-footer-title">
+          <img class="marketing-footer-mark" src="/static/brand-mark.svg" width="26" height="26" alt="" aria-hidden="true" />
+          <strong>{{ name }}</strong>
+          <a class="project-version-badge" href="{{ releases_url }}" target="_blank" rel="noopener noreferrer" title="查看版本发布记录">v{{ version }}{% if commit %}<span class="project-commit"> · {{ commit }}</span>{% endif %}</a>
+          <a class="project-license-badge" href="{{ license_url }}" target="_blank" rel="noopener noreferrer">{{ license_name }}</a>
+        </div>
+        <p class="marketing-footer-copy">{{ tagline }}。{{ notice }}</p>
+        <a class="project-gh-pill" href="{{ repo }}" target="_blank" rel="noopener noreferrer">{{ github_icon() }}<span>github.com/{{ slug }}</span><span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="marketing-footer-cols">
+        <div class="marketing-footer-col">
+          <span class="marketing-footer-heading">产品</span>
+          <nav aria-label="产品导航">
+            <a href="/#capabilities">产品能力</a>
+            <a href="/#workflow">使用流程</a>
+            <a href="/pricing">套餐价格</a>
+            <a href="/login">企业账号登录</a>
+          </nav>
+        </div>
+        <div class="marketing-footer-col">
+          <span class="marketing-footer-heading">开源社区</span>
+          <nav aria-label="开源社区导航">
+            <a href="{{ repo }}" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
+            <a href="{{ releases_url }}" target="_blank" rel="noopener noreferrer">版本发布</a>
+            <a href="{{ issues_url }}" target="_blank" rel="noopener noreferrer">问题与建议</a>
+            <a href="{{ license_url }}" target="_blank" rel="noopener noreferrer">{{ license_name }} 协议</a>
+          </nav>
+        </div>
+      </div>
+    </div>
+    <div class="marketing-footer-bottom">
+      <span>{{ name }} Open Source · v{{ version }}{% if commit %} ({{ commit }}){% endif %}</span>
+      <span>Built with FastAPI · SQLAlchemy · Jinja2</span>
+    </div>
+  </div>
+</footer>
+{% endmacro %}
+
+{% macro access_footer(info=None) %}
+{% set p = info if info else {} %}
+{% set name = p.get('name', 'Fulcrum') %}
+{% set version = p.get('version', '1.0.0') %}
+{% set repo = p.get('repository_url', 'https://github.com/liu-x-x-lab/fulcrum') %}
+{% set slug = p.get('repository_slug', 'liu-x-x-lab/fulcrum') %}
+{% set license_name = p.get('license_name', 'Apache-2.0') %}
+{% set license_url = p.get('license_url', repo ~ '/blob/main/LICENSE') %}
+{% set releases_url = p.get('releases_url', repo ~ '/releases') %}
+<footer class="access-footer" aria-label="项目与开源信息">
+  <span><strong>{{ name }}</strong></span>
+  <a class="project-version-badge" href="{{ releases_url }}" target="_blank" rel="noopener noreferrer">v{{ version }}</a>
+  <span class="app-footer-sep" aria-hidden="true">·</span>
+  <a href="{{ license_url }}" target="_blank" rel="noopener noreferrer">{{ license_name }} 开源项目</a>
+  <span class="app-footer-sep" aria-hidden="true">·</span>
+  <a class="project-gh-link" href="{{ repo }}" target="_blank" rel="noopener noreferrer">{{ github_icon() }}<span>{{ slug }}</span></a>
+</footer>
+{% endmacro %}

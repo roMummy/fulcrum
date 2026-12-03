@@ -9,6 +9,7 @@ from app.models.cultivation import (
 from app.models.plugin_business import CouponAccountBinding, FunCommandRule, GroupTriggerRule
 from app.models.guess_image import GuessImageImport, GuessImageQuestion
 from app.models.group_moderation import GroupModerationViolation
+from app.models.group_relay import GroupRelayMember, GroupRelayRecord, GroupRelayRoom
 from app.models.moviepilot import MoviePilotDownload, MoviePilotSubscription
 from app.models.saas import (
     BillingOrder,
@@ -50,6 +51,9 @@ __all__ = [
     "GuessImageImport",
     "GuessImageQuestion",
     "GroupModerationViolation",
+    "GroupRelayRoom",
+    "GroupRelayMember",
+    "GroupRelayRecord",
     "MoviePilotSubscription",
     "MoviePilotDownload",
     "CultivationClan",

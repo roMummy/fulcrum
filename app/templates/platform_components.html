@@ -1,0 +1,32 @@
+{% extends 'platform_base.html' %}
+{% block content %}
+<section class="component-grid" aria-label="平台基础设施组件">
+  {% for component in components %}
+  <article class="editor-surface platform-component-card">
+    <div class="section-head">
+      <div><h2>{{ component.name }}</h2><p class="muted-text">{{ component.description }}</p></div>
+      <span class="chip {% if component.is_enabled and component.health_status == 'healthy' %}chip-success{% elif component.is_enabled %}chip-outline{% else %}chip-muted{% endif %}">
+        {% if not component.configured %}未配置{% elif not component.is_enabled %}已停用{% elif component.health_status == 'healthy' %}运行正常{% elif component.health_status == 'unhealthy' %}异常{% else %}待检查{% endif %}
+      </span>
+    </div>
+    <dl class="component-meta">
+      <div><dt>平台配置</dt><dd>{{ '已配置' if component.configured else '未配置' }}</dd></div>
+      <div><dt>组件开关</dt><dd>{{ '已启用' if component.is_enabled else '已停用' }}</dd></div>
+      <div><dt>最近检查</dt><dd>{{ component.last_checked_at|bj_time if component.last_checked_at else '尚未检查' }}</dd></div>
+    </dl>
+    {% if component.last_result_summary %}<p class="component-result">{{ component.last_result_summary }}</p>{% endif %}
+    <div class="form-actions-inline component-actions">
+      <form method="post" action="/platform/operations/components/{{ component.code }}/health" data-action-feedback>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button class="btn btn-secondary" type="submit">检查健康</button>
+      </form>
+      <form method="post" action="/platform/operations/components/{{ component.code }}/toggle" data-action-feedback>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="is_enabled" value="{{ 'false' if component.is_enabled else 'true' }}" />
+        <button class="btn" type="submit">{{ '停用组件' if component.is_enabled else '启用组件' }}</button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</section>
+{% endblock %}

@@ -11,12 +11,13 @@ from urllib.parse import quote, urlencode
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import select
 
 from app.core.db import SessionLocal
 from app.core.settings import settings
 from app.core.time import format_shanghai_time, now_shanghai
 from app.models.entities import AlertRecord
-from app.models.saas import PlatformAuditLog
+from app.models.saas import PlatformAuditLog, PlatformComponent
 from app.services.log_view import LEVEL_RANK, read_page
 from app.services.ops import build_monitoring_snapshot
 from app.services.request_metrics import summarize as summarize_request_metrics
@@ -35,6 +36,7 @@ from app.services.platform_protocol_services import (
     list_platform_protocol_services,
     save_platform_protocol_service,
 )
+from app.services.platform_components import check_component, list_component_views, set_component_enabled
 from app.web.auth_common import (
     PLATFORM_CSRF_COOKIE,
     PLATFORM_LOGOUT_PATH,
@@ -194,6 +196,84 @@ async def platform_operations_page(request: Request):
             **build_monitoring_snapshot(db),
         )
         return templates.TemplateResponse(request, "platform_monitoring.html", context)
+
+
+@router.get("/operations/components", response_class=HTMLResponse)
+async def platform_components_page(request: Request):
+    """展示平台级基础设施组件，不把它们混入租户插件目录。"""
+
+    with SessionLocal() as db:
+        context = _platform_context(
+            request,
+            page_title="基础设施组件",
+            active="components",
+            notice=request.query_params.get("notice", ""),
+            notice_tone=request.query_params.get("tone", ""),
+            components=list_component_views(db),
+        )
+        return templates.TemplateResponse(request, "platform_components.html", context)
+
+
+@router.post("/operations/components/{code}/toggle")
+async def platform_component_toggle_action(
+    code: str,
+    request: Request,
+    is_enabled: bool = Form(False),
+    csrf_token: str = Form(""),
+):
+    """启停组件前校验配置；启用动作会先执行一次健康检查。"""
+
+    principal = _require_platform_principal(request)
+    with SessionLocal() as db:
+        require_platform_csrf(db, request, csrf_token)
+        try:
+            if is_enabled:
+                check_component(db, code)
+                item = db.scalar(select(PlatformComponent).where(PlatformComponent.code == code))
+                if item is None or item.health_status != "healthy":
+                    raise ValueError("组件健康检查未通过，不能启用")
+            item = set_component_enabled(db, code, is_enabled)
+        except ValueError as exc:
+            return _redirect("/platform/operations/components", str(exc), danger=True)
+        _record_platform_operation(
+            db,
+            actor_user_id=principal.user_id,
+            action="platform.component.enable" if is_enabled else "platform.component.disable",
+            target_type="platform_component",
+            target_id=int(item.id),
+            target_tenant_id=None,
+            detail=f"code={item.code};enabled={str(bool(is_enabled)).lower()}",
+        )
+        db.commit()
+    return _redirect("/platform/operations/components", "组件已启用" if is_enabled else "组件已停用")
+
+
+@router.post("/operations/components/{code}/health")
+async def platform_component_health_action(
+    code: str,
+    request: Request,
+    csrf_token: str = Form(""),
+):
+    """手动检查组件健康状态，只把稳定摘要写入数据库和审计。"""
+
+    principal = _require_platform_principal(request)
+    with SessionLocal() as db:
+        require_platform_csrf(db, request, csrf_token)
+        try:
+            item = check_component(db, code)
+        except ValueError as exc:
+            return _redirect("/platform/operations/components", str(exc), danger=True)
+        _record_platform_operation(
+            db,
+            actor_user_id=principal.user_id,
+            action="platform.component.health_check",
+            target_type="platform_component",
+            target_id=int(item.id),
+            target_tenant_id=None,
+            detail=f"code={item.code};status={item.health_status}",
+        )
+        db.commit()
+    return _redirect("/platform/operations/components", "组件健康检查已完成")
 
 
 @router.get("/system", response_class=HTMLResponse)

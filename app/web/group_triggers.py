@@ -81,6 +81,28 @@ def _redirect(path: str, notice: str, *, danger: bool = False) -> RedirectRespon
     return RedirectResponse(url=f"{path}?notice={quote(notice)}" + ("&tone=danger" if danger else ""), status_code=303)
 
 
+def _is_panel(request: Request) -> bool:
+    """判断请求是否来自群功能工作台右侧面板的局部刷新（?panel=1 或 fetch 异步请求）。"""
+
+    return request.query_params.get("panel") == "1" or request.headers.get("X-Requested-With") == "fetch"
+
+
+def _render_panel_list(request: Request, db, channel: Channel, chatroom: Chatroom) -> tuple[str, int]:
+    """渲染群功能右栏触发规则列表片段，返回 (HTML 片段, 规则数量)。"""
+
+    rules = [engine.rule_summary(rule) for rule in engine.list_rules(db, chatroom.id)]
+    context = _context(
+        request,
+        channel,
+        chatroom,
+        title=f"触发回复 · {chatroom.name or '群聊'}",
+        rules=rules,
+        feature_on=group_feature_store.is_enabled(chatroom, "trigger_reply"),
+    )
+    html = templates.env.get_template("_group_triggers_list.html").render(context)
+    return html, len(rules)
+
+
 # ---------------------------------------------------------------- 表单 ↔ 草稿
 
 def _draft_view(rule=None) -> dict[str, Any]:
@@ -188,19 +210,23 @@ async def trigger_rules_page(request: Request, channel_id: int, chatroom_id: int
             request, channel, chatroom, title=f"触发回复 · {chatroom.name or '群聊'}", rules=rules,
             feature_on=group_feature_store.is_enabled(chatroom, "trigger_reply"),
         )
-        return templates.TemplateResponse(request, "group_triggers.html", context)
+        template_name = "_group_triggers_list.html" if _is_panel(request) else "group_triggers.html"
+        return templates.TemplateResponse(request, template_name, context)
     finally:
         db.close()
 
 
 def _form_response(request: Request, channel: Channel, chatroom: Chatroom, *, rule_id: int | None, draft: dict[str, Any], error: str = "") -> HTMLResponse:
+    inline_panel = _is_panel(request)
     context = _context(
         request, channel, chatroom,
         title="新建触发规则" if rule_id is None else "编辑触发规则",
         rule_id=rule_id, draft=draft, form_error=error, triggers=all_triggers(), actions=all_actions(), pick_modes=engine.PICK_MODES,
         trigger_vars={item.key: variables_of(item) for item in all_triggers()},
+        inline_panel=inline_panel,
     )
-    return templates.TemplateResponse(request, "group_trigger_form.html", context, status_code=422 if error else 200)
+    template_name = "_group_trigger_form_body.html" if inline_panel else "group_trigger_form.html"
+    return templates.TemplateResponse(request, template_name, context, status_code=422 if error else 200)
 
 
 @router.get("/new", response_class=HTMLResponse)
@@ -237,7 +263,8 @@ async def _save(request: Request, channel_id: int, chatroom_id: int, rule_id: in
     stored: list[str] = []
     draft = None
     try:
-        require_tenant_csrf(db, request, str(form.get("csrf_token") or ""))
+        token = str(form.get("csrf_token") or request.headers.get("X-CSRF-Token", ""))
+        require_tenant_csrf(db, request, token)
         channel, chatroom = _load_group(db, channel_id, chatroom_id)
         rule = None
         if rule_id is not None:
@@ -260,6 +287,9 @@ async def _save(request: Request, channel_id: int, chatroom_id: int, rule_id: in
             view = _draft_to_view(draft) if draft is not None else _draft_view(rule)
             return _form_response(request, channel, chatroom, rule_id=rule_id, draft=view, error=str(exc))
         record_audit(db, f"group-trigger.{action}", "group_trigger_rule", rule.id, f"chatroom={chatroom.id};trigger={rule.trigger_type}")
+        if _is_panel(request):
+            html, count = _render_panel_list(request, db, channel, chatroom)
+            return JSONResponse({"ok": True, "notice": "规则已保存", "html": html, "count": count})
         return _redirect(_base_url(channel.id, chatroom.id) + "/triggers", "规则已保存")
     finally:
         db.close()
@@ -281,7 +311,8 @@ async def trigger_rule_delete_action(request: Request, channel_id: int, chatroom
     form = await request.form()
     db = open_tenant_session(TenantSessionLocal)
     try:
-        require_tenant_csrf(db, request, str(form.get("csrf_token") or ""))
+        token = str(form.get("csrf_token") or request.headers.get("X-CSRF-Token", ""))
+        require_tenant_csrf(db, request, token)
         channel, chatroom = _load_group(db, channel_id, chatroom_id)
         rule = engine.get_rule(db, chatroom.id, rule_id)
         if rule is None:
@@ -289,6 +320,9 @@ async def trigger_rule_delete_action(request: Request, channel_id: int, chatroom
         engine.delete_rule(db, rule)
         db.commit()
         record_audit(db, "group-trigger.delete", "group_trigger_rule", rule_id, f"chatroom={chatroom.id}")
+        if _is_panel(request):
+            html, count = _render_panel_list(request, db, channel, chatroom)
+            return JSONResponse({"ok": True, "notice": "规则已删除", "html": html, "count": count})
         return _redirect(_base_url(channel.id, chatroom.id) + "/triggers", "规则已删除")
     finally:
         db.close()

@@ -6,6 +6,7 @@ from .open_resources import router as open_resources_router
 from .open_messages import router as open_messages_router
 from .open_media import router as open_media_router
 from .payment_webhooks import router as payment_webhook_router
+from .plugin_webhooks import router as plugin_webhooks_router
 from .tool_api import router as tool_api_router
 from .workwechat_provider_cloud import provider_router, router as workwechat_provider_cloud_router
 from .guga_agent import router as guga_agent_router
@@ -20,6 +21,7 @@ __all__ = [
     "open_messages_router",
     "open_media_router",
     "payment_webhook_router",
+    "plugin_webhooks_router",
     "workwechat_provider_cloud_router",
     "provider_router",
     "wechat_webridge_router",

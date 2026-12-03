@@ -1,15 +1,24 @@
+{% from '_project_footer.html' import marketing_footer %}
 <!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#f5f6fa" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#eef2fa" />
+  <script>
+    try {
+      var t = localStorage.getItem("fulcrum-theme");
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
   <title>{{ page_title }}{% if page_title != brand_name %} · {{ brand_name }}{% endif %}</title>
   <meta name="description" content="Fulcrum 是面向企业的全渠道智能机器人运营平台。" />
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/css/style.css?v=20261130b" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261201e" />
 </head>
 <body class="marketing-body">
+  <div class="lg-ambient-backdrop" data-glisse-backdrop="" aria-hidden="true"></div>
   <a class="skip-link" href="#marketing-main">跳到主内容</a>
   <header class="marketing-header">
     {# 公开导航保持单层结构，移动端允许自然换行，不依赖脚本或隐藏抽屉。 #}
@@ -24,6 +33,10 @@
         <a href="/pricing"{% if request.url.path == '/pricing' %} aria-current="page"{% endif %}>套餐价格</a>
       </nav>
       <div class="marketing-actions">
+        <button class="theme-toggle-btn" type="button" data-theme-toggle aria-label="切换深浅色外观" title="切换深浅色外观">
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.8 6.8 0 0 0 9.8 9.8Z" /></svg>
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" /></svg>
+        </button>
         {% if current_user %}
         <a class="btn" href="/dashboard">进入控制台</a>
         {% else %}
@@ -36,18 +49,8 @@
   {# 错误区置于主内容之前，并使用礼貌播报，避免认证失败时打断用户当前输入。 #}
   {% if notice %}<div class="marketing-notice{% if notice_tone == 'danger' %} notice-danger{% endif %}" role="alert" aria-live="polite">{{ notice }}</div>{% endif %}
   <main id="marketing-main" tabindex="-1">{% block content %}{% endblock %}</main>
-  <footer class="marketing-footer">
-    <div class="marketing-footer-inner">
-      <div>
-        <strong>Fulcrum</strong>
-        <span>全渠道智能机器人运营平台</span>
-      </div>
-      <nav aria-label="页脚导航">
-        <a href="/pricing">套餐价格</a>
-        <a href="/login">企业账号登录</a>
-      </nav>
-    </div>
-  </footer>
+  {{ marketing_footer(request.state.project_info|default(none, true)) }}
+  <script src="/static/js/glisse-engine.js?v=20261201b" defer></script>
   {# 交互脚本只在营销首屏存在几何场景时启动，其他公开页面不会创建额外运行状态。 #}
   <script src="/static/js/marketing.js" defer></script>
 </body>

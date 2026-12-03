@@ -1,23 +1,38 @@
+{% from '_project_footer.html' import access_footer %}
 <!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#f5f6fa" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#eef2fa" />
+  <script>
+    try {
+      var t = localStorage.getItem("fulcrum-theme");
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
   <title>{{ page_title }} · Fulcrum</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/css/style.css?v=20261130b" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261201e" />
 </head>
 {% set platform_access = request.url.path.startswith('/platform') %}
 {# 认证页共享视觉壳，不共享账号字段、表单提交地址或会话；身份由当前路由明确决定。 #}
 <body class="access-page{% if request.url.path == '/register' %} access-page-register{% endif %}">
+  <div class="lg-ambient-backdrop" data-glisse-backdrop="" aria-hidden="true"></div>
   <a class="skip-link" href="#access-main">跳到主内容</a>
   <header class="access-topbar">
     <a class="brand" href="/" aria-label="Fulcrum 首页">
       <img class="brand-mark" src="/static/brand-mark.svg" width="40" height="40" alt="" />
       <span class="brand-copy"><strong>Fulcrum</strong><small>全渠道智能机器人运营平台</small></span>
     </a>
-    <a class="access-back" href="/">返回首页 <span aria-hidden="true">↗</span></a>
+    <div class="access-topbar-actions">
+      <button class="theme-toggle-btn" type="button" data-theme-toggle aria-label="切换深浅色外观" title="切换深浅色外观">
+        <svg class="theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.8 6.8 0 0 0 9.8 9.8Z" /></svg>
+        <svg class="theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" /></svg>
+      </button>
+      <a class="access-back" href="/">返回首页 <span aria-hidden="true">↗</span></a>
+    </div>
   </header>
   <main class="access-main" id="access-main" tabindex="-1">
     <div class="access-layout">
@@ -36,7 +51,8 @@
       </section>
     </div>
   </main>
-  <footer class="access-footer"><span>Fulcrum</span><span>连接业务的每一种可能</span></footer>
+  {{ access_footer(request.state.project_info|default(none, true)) }}
+  <script src="/static/js/glisse-engine.js?v=20261201b" defer></script>
   <script src="/static/js/auth.js" defer></script>
 </body>
 </html>

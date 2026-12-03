@@ -19,6 +19,7 @@ from app.api import (
     open_messages_router,
     open_resources_router,
     payment_webhook_router,
+    plugin_webhooks_router,
     provider_router,
     tool_api_router,
     wechat_webridge_router,
@@ -26,7 +27,7 @@ from app.api import (
 )
 from app.api.channel_webhooks import router as channel_webhooks_router
 from app.api.local_proxy_connector import router as local_proxy_connector_router
-from app.core.application import APP_STARTED_AT
+from app.core.application import APP_PROJECT_INFO, APP_STARTED_AT, APP_VERSION
 from app.core.db import SessionLocal
 from app.core.logging import configure_logging, get_logger
 from app.core.settings import settings
@@ -41,6 +42,7 @@ from app.services.tenant_admin import TenantPolicyError, require_tenant_mutation
 from app.web import (
     billing_router,
     developer_docs_router,
+    group_relays_router,
     group_triggers_router,
     guess_image_router,
     open_api_apps_router,
@@ -93,7 +95,7 @@ logger = get_logger(__name__)
 
 
 # 应用元数据统一从 Settings 读取，部署时可以覆盖名称，但默认明确标识 SaaS 服务。
-app = FastAPI(title=settings.app_name, version="1.0.0")
+app = FastAPI(title=settings.app_name, version=APP_VERSION)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 app.include_router(tool_api_router)
 app.include_router(channel_outbound_router)
@@ -104,6 +106,7 @@ app.include_router(open_resources_router)
 app.include_router(open_messages_router)
 app.include_router(open_media_router)
 app.include_router(payment_webhook_router)
+app.include_router(plugin_webhooks_router)
 app.include_router(workwechat_provider_cloud_router)
 app.include_router(wechat_webridge_router)
 app.include_router(contact_check_router)
@@ -115,6 +118,7 @@ app.include_router(provider_router)
 # 平台和租户认证使用独立 Router 与 Cookie，主应用只负责统一注册和请求身份恢复。
 app.include_router(public_site_router)
 app.include_router(developer_docs_router)
+app.include_router(group_relays_router)
 app.include_router(group_triggers_router)
 app.include_router(guess_image_router)
 app.include_router(tenant_auth_router)
@@ -138,6 +142,7 @@ PUBLIC_MACHINE_PREFIXES = (
     # 工具接口自行校验全局工具密钥和有效租户；截图等机器请求不能要求网页登录 Cookie。
     "/api/tool/",
     "/api/payment/",
+    "/api/plugins/webhooks/",
     "/api/workwechat/customer-operations",
     "/api/workwechat/provider",
     "/api/provider",
@@ -198,6 +203,8 @@ async def shutdown_event() -> None:
 
 @app.middleware("http")
 async def request_logging_middleware(request: Request, call_next):
+    # 统一挂载进程级开源元数据，供全部 15 个 Web Router 渲染页脚版本与仓库地址，无需逐页传参。
+    request.state.project_info = APP_PROJECT_INFO
     started_at = time_module.perf_counter()
     try:
         response = await call_next(request)
