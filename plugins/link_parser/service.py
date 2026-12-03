@@ -163,6 +163,7 @@ def build_replies(
 
     replies: list[dict[str, Any]] = []
     timeout = _bounded_float(config.get("timeout_seconds"), 20.0, 3.0, 55.0)
+    user_agent = str(config.get("user_agent") or DEFAULT_USER_AGENT).strip()
 
     if _as_bool(config.get("send_text"), default=True):
         summary = _summary_text(result)
@@ -213,16 +214,16 @@ def build_replies(
             if media.kind == "image":
                 if image_count >= max_images:
                     continue
-                body = _download(client, media, timeout, max_image_bytes)
+                body = _download(client, media, timeout, max_image_bytes, user_agent)
                 if body:
                     replies.append(image_reply(base64_data=base64.b64encode(body).decode("ascii")))
                     image_count += 1
             elif media.kind == "video" and send_video:
                 if media.headers or force_download_video:
-                    body = _download(client, media, timeout, max_video_mb * 1024 * 1024)
+                    body = _download(client, media, timeout, max_video_mb * 1024 * 1024, user_agent)
                     if not body:
                         continue
-                    cover = _download_cover(client, media, timeout, max_image_bytes)
+                    cover = _download_cover(client, media, timeout, max_image_bytes, user_agent)
                     kwargs: dict[str, Any] = {"video_base64": base64.b64encode(body).decode("ascii")}
                     if cover:
                         kwargs["cover_base64"] = base64.b64encode(cover).decode("ascii")
@@ -262,11 +263,15 @@ def _download(
     media: LinkMedia,
     timeout: float,
     max_bytes: int,
+    default_user_agent: str = "",
 ) -> bytes:
+    headers = dict(media.headers or {})
+    if default_user_agent:
+        headers.setdefault("User-Agent", default_user_agent)
     response = client.request(
         "GET",
         media.url,
-        headers=dict(media.headers or {}),
+        headers=headers,
         total_timeout_seconds=timeout,
         max_response_bytes=max(1, int(max_bytes)),
         max_redirects=3,
@@ -281,14 +286,18 @@ def _download_cover(
     media: LinkMedia,
     timeout: float,
     max_bytes: int,
+    default_user_agent: str = "",
 ) -> bytes:
     if not media.cover_url or not _is_http_url(media.cover_url):
         return b""
+    headers = dict(media.headers or {})
+    if default_user_agent:
+        headers.setdefault("User-Agent", default_user_agent)
     try:
         response = client.request(
             "GET",
             media.cover_url,
-            headers=dict(media.headers or {}),
+            headers=headers,
             total_timeout_seconds=min(timeout, 10.0),
             max_response_bytes=max(1, int(max_bytes)),
             max_redirects=3,
