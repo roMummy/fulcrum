@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
+from plugins.link_parser import plugin as link_plugin
 from plugins.link_parser.models import LinkMedia, LinkParseResult
-from plugins.link_parser.parsers import bilibili, kuaishou, xhs
-from plugins.link_parser.service import build_replies, find_url, match_parser
+from plugins.link_parser.parsers import bilibili, kuaishou, wechat_channel, xhs
+from plugins.link_parser.service import build_replies, find_supported_url, find_url, match_parser
 
 
 class _FakeResponse:
@@ -183,3 +185,96 @@ def test_build_replies_text_card_image_and_video() -> None:
     )
 
     assert [reply["type"] for reply in replies] == ["text", "link", "image", "video"]
+
+
+def test_wechat_channel_context_matching() -> None:
+    finder = SimpleNamespace(
+        chat_type="group",
+        message_type="video_channel",
+        content="[视频号] 标题",
+        channel_type="wechat_gugatool",
+        normalized_event={"details": {"appmsg": {"video_channel": {"object_id": "1", "object_nonce_id": "nonce"}}}},
+        binding_config={},
+    )
+    assert link_plugin.matches_event(finder)["matched"] is True
+
+    sph = SimpleNamespace(
+        chat_type="group",
+        message_type="text",
+        content="https://weixin.qq.com/sph/AxsbbfRtJa",
+        channel_type="wechat_ipad",
+        normalized_event={},
+        binding_config={},
+    )
+    assert link_plugin.matches_event(sph)["matched"] is True
+    assert find_supported_url("https://weixin.qq.com/sph/AxsbbfRtJa") == ""
+
+
+def test_wechat_channel_extracts_finder_ids() -> None:
+    details = {"appmsg": {"video_channel": {"object_id": "123", "object_nonce_id": "nonce-1"}}}
+    assert wechat_channel.extract_finder_ids(details) == ("123", "nonce-1")
+    xml = (
+        '<msg><finderFeed><objectId><![CDATA[15057483877242116331]]></objectId>'
+        "<objectNonceId>nonce-2</objectNonceId></finderFeed></msg>"
+    )
+    assert wechat_channel.extract_finder_ids({"content_xml": xml}) == ("15057483877242116331", "nonce-2")
+
+
+def test_wechat_channel_parses_sph_link() -> None:
+    client = _FakeClient(
+        json_payloads={
+            "dudunas": {
+                "video_url": "https://video.example/w.mp4",
+                "cover_url": "https://img.example/w.jpg",
+                "title": "视频号标题",
+                "author": "视频号作者",
+            }
+        }
+    )
+    result = wechat_channel.parse_context(
+        {"content": "https://weixin.qq.com/sph/AxsbbfRtJa", "normalized_event": {}, "execution": None},
+        {
+            "wechat_channel_parse_api_url": "https://api.dudunas.top/api/sphshortlink",
+            "wechat_channel_parse_api_secret": "test-secret",
+            "timeout_seconds": 10,
+        },
+        client,
+    )
+
+    assert result.platform == "wechat_channel"
+    assert result.title == "视频号标题"
+    assert result.author == "视频号作者"
+    assert result.url == "https://video.example/w.mp4"
+    assert result.media[0].kind == "video"
+
+
+def test_wechat_channel_finder_feed_uses_guga_share_url(monkeypatch) -> None:
+    client = _FakeClient(
+        json_payloads={
+            "dudunas": {
+                "video_url": "https://video.example/w.mp4",
+                "cover_url": "https://img.example/w.jpg",
+                "title": "视频号标题",
+            }
+        }
+    )
+    captured: dict[str, object] = {}
+
+    def fake_share_url(**kwargs):
+        captured.update(kwargs)
+        return "https://weixin.qq.com/sph/AxsbbfRtJa"
+
+    monkeypatch.setattr(wechat_channel, "get_share_url_via_gugatool", fake_share_url)
+    result = wechat_channel.parse_context(
+        {
+            "content": "[视频号] 标题",
+            "normalized_event": {"details": {"appmsg": {"video_channel": {"object_id": "123", "object_nonce_id": "nonce"}}}},
+            "execution": SimpleNamespace(tenant_id=1, channel_id=4, channel_type="wechat_gugatool"),
+        },
+        {"timeout_seconds": 10},
+        client,
+    )
+
+    assert result.media[0].kind == "video"
+    assert captured["object_id"] == "123"
+    assert captured["object_nonce_id"] == "nonce"

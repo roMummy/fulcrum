@@ -46,6 +46,9 @@ class ParserSpec:
     patterns: tuple[re.Pattern[str], ...]
     parse: Callable[[str, Mapping[str, Any], PluginHttpClient], LinkParseResult]
     referer: str = ""
+    # 没有 URL 的消息（例如微信视频号 finderFeed）由上下文匹配器识别。
+    match_context: Callable[[Any, Mapping[str, Any]], bool] | None = None
+    parse_context: Callable[[Any, Mapping[str, Any], PluginHttpClient], LinkParseResult] | None = None
 
 
 def register_parser(spec: ParserSpec) -> None:
@@ -79,6 +82,18 @@ def find_supported_url(content: str) -> str:
 def match_parser(url: str) -> ParserSpec | None:
     for spec in PARSER_REGISTRY:
         if any(pattern.search(url) for pattern in spec.patterns):
+            return spec
+    return None
+
+
+def match_context_parser(context: Any, config: Mapping[str, Any]) -> ParserSpec | None:
+    """匹配没有显式 URL 的上下文（finderFeed、卡片消息等）。"""
+
+    enabled = enabled_platforms(config)
+    for spec in PARSER_REGISTRY:
+        if spec.code not in enabled or spec.match_context is None:
+            continue
+        if spec.match_context(context, config):
             return spec
     return None
 

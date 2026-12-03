@@ -63,7 +63,6 @@ TARGET_PLUGIN_CODES = {
     "robot_menu",
     "value_rank",
     "weather",
-    "wechat_channel_parser",
     "xiuxian",
 }
 

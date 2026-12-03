@@ -8,12 +8,13 @@ from app.core.logging import get_logger
 from app.services.plugin_runtime.contracts import PluginExecutionRequest, PluginExecutionResult
 from app.services.plugin_runtime.http_client import PluginHttpClient, PluginHttpError
 from app.services.plugin_runtime.replies import PluginReplyError, standard_replies, text_reply
-from plugins.link_parser.parsers import bilibili, kuaishou, xhs  # noqa: F401  触发解析器注册
+from plugins.link_parser.parsers import bilibili, kuaishou, wechat_channel, xhs  # noqa: F401  触发解析器注册
 from plugins.link_parser.service import (
     LinkParseError,
     build_replies,
     enabled_platforms,
     find_supported_url,
+    match_context_parser,
     match_parser,
     parse_url,
 )
@@ -23,29 +24,34 @@ logger = get_logger(__name__)
 
 
 def matches_event(context) -> dict[str, object]:
-    """只匹配当前启用平台支持的链接。"""
+    """匹配普通 URL，或 finderFeed 这类没有显式 URL 的上下文。"""
 
     chat_type = str(getattr(context, "chat_type", "") or "").strip().lower()
     message_type = str(getattr(context, "message_type", "") or "text").strip().lower()
     if chat_type not in {"direct", "group"}:
         return {"matched": False, "reason": "unsupported_chat_type"}
-    if message_type not in {"text", "app", "link"}:
+    if message_type not in {"text", "app", "link", "video_channel"}:
         return {"matched": False, "reason": "unsupported_message_type"}
 
+    config = getattr(context, "binding_config", None) or {}
     content = str(getattr(context, "content", "") or "")
     url = find_supported_url(content)
     spec = match_parser(url) if url else None
-    if spec is None:
-        return {"matched": False, "reason": "unsupported_link", "debug": {"url": url[:120]}}
+    if spec is not None and spec.code in enabled_platforms(config):
+        return {
+            "matched": True,
+            "reason": "link_parser_hit",
+            "debug": {"platform": spec.code, "url": url[:120]},
+        }
 
-    config = getattr(context, "binding_config", None) or {}
-    if spec.code not in enabled_platforms(config):
-        return {"matched": False, "reason": "platform_disabled", "debug": {"platform": spec.code}}
-    return {
-        "matched": True,
-        "reason": "link_parser_hit",
-        "debug": {"platform": spec.code, "url": url[:120]},
-    }
+    context_spec = match_context_parser(context, config)
+    if context_spec is not None:
+        return {
+            "matched": True,
+            "reason": "link_parser_context_hit",
+            "debug": {"platform": context_spec.code, "message_type": message_type},
+        }
+    return {"matched": False, "reason": "unsupported_link", "debug": {"url": url[:120]}}
 
 
 def execute_action(request: PluginExecutionRequest) -> PluginExecutionResult:
@@ -62,16 +68,28 @@ def execute_action(request: PluginExecutionRequest) -> PluginExecutionResult:
 
     payload = request.payload if isinstance(request.payload, Mapping) else {}
     content = _resolve_content(payload)
+    normalized = payload.get("normalized_event") if isinstance(payload.get("normalized_event"), Mapping) else {}
+    runtime_context = {
+        "content": content,
+        "normalized_event": normalized,
+        "execution": request.context,
+        "payload": payload,
+    }
     url = find_supported_url(content)
-    if not url:
-        return _error("消息中没有可识别的链接。", "url_required")
-    spec = match_parser(url)
+    spec = match_parser(url) if url else None
     if spec is None:
-        return _error("暂不支持这个平台的链接。", "unsupported_link")
+        spec = match_context_parser(runtime_context, config)
+    if spec is None:
+        return _error("消息中没有可识别的链接。", "url_required")
 
     client = PluginHttpClient()
     try:
-        result = parse_url(url, config, client)
+        if url and spec.parse_context is None:
+            result = parse_url(url, config, client)
+        elif spec.parse_context is not None:
+            result = spec.parse_context(runtime_context, config, client)
+        else:
+            result = parse_url(url, config, client)
         replies = build_replies(client, result, config)
     except (LinkParseError, PluginHttpError, PluginReplyError, ValueError) as exc:
         logger.warning(

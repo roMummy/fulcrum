@@ -61,7 +61,6 @@ NEW_PLUGIN_CODES = {
     "rcodex_taskbot",
     "robot_menu",
     "value_rank",
-    "wechat_channel_parser",
     "xiuxian",
 }
 

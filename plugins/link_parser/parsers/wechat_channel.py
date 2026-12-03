@@ -1,4 +1,4 @@
-"""微信视频号解析：短链提取、finderFeed 字段、解析结果归一化和回复构造。"""
+"""微信视频号：finderFeed / sph 短链，复用咕嘎命令桥和可配置解析接口。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from typing import Any, Mapping
 from urllib.parse import urlencode, urlsplit
 
 from app.services.plugin_runtime.http_client import PluginHttpClient, PluginHttpError
-from app.services.plugin_runtime.replies import link_reply, video_reply
+from plugins.link_parser.models import LinkMedia, LinkParseResult
+from plugins.link_parser.service import LinkParseError, ParserSpec, register_parser
 
 DEFAULT_PARSE_API_URL = "https://api.dudunas.top/api/sphshortlink"
 PARSE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
@@ -34,13 +35,7 @@ OBJECT_NONCE_LOOSE_RE = re.compile(
 )
 
 
-class ChannelParseError(ValueError):
-    """视频号解析没有取得可用结果；消息只包含简短原因，不含密钥。"""
-
-
 def extract_sph_url(content: str) -> str:
-    """从正文中提取第一条合法的视频号短链，拒绝伪造域名。"""
-
     text = html.unescape(str(content or ""))
     for match in SPH_URL_RE.finditer(text):
         candidate = match.group(0).rstrip(".,;:!?)]}>'\"")
@@ -54,12 +49,7 @@ def extract_sph_url(content: str) -> str:
     return ""
 
 
-def extract_finder_ids(
-    details: Mapping[str, Any] | None,
-    content: str = "",
-) -> tuple[str, str]:
-    """优先读结构化 appmsg.video_channel，再回退到 content_xml / 正文。"""
-
+def extract_finder_ids(details: Mapping[str, Any] | None, content: str = "") -> tuple[str, str]:
     payload = details if isinstance(details, Mapping) else {}
     appmsg = payload.get("appmsg") if isinstance(payload.get("appmsg"), Mapping) else {}
     feed = appmsg.get("video_channel") if isinstance(appmsg.get("video_channel"), Mapping) else {}
@@ -80,8 +70,6 @@ def extract_finder_ids(
 
 
 def extract_share_url(payload: Mapping[str, Any] | None) -> str:
-    """从 GugaTool 命令结果中递归寻找 shareURL。"""
-
     candidates: list[str] = []
 
     def walk(value: Any, depth: int) -> None:
@@ -114,14 +102,11 @@ def get_share_url_via_gugatool(
     object_nonce_id: str,
     timeout_seconds: float,
 ) -> str:
-    """通过咕嘎命令桥把 objectId/objectNonceId 换成 sph 短链。"""
-
     if not tenant_id or not channel_id:
-        raise ChannelParseError("缺少视频号渠道上下文")
+        raise LinkParseError("缺少视频号渠道上下文")
     if not object_id:
-        raise ChannelParseError("视频号消息缺少 objectId")
+        raise LinkParseError("视频号消息缺少 objectId")
 
-    # 延迟导入，避免插件加载阶段和咕嘎运行时形成循环依赖。
     from app.core.db import TenantSessionLocal
     from app.core.tenant_context import tenant_scope
     from app.core.tenant_db import open_tenant_session
@@ -131,7 +116,7 @@ def get_share_url_via_gugatool(
     with tenant_scope(int(tenant_id)), open_tenant_session(TenantSessionLocal) as db:
         channel = db.get(Channel, int(channel_id))
         if channel is None or str(channel.channel_type or "") != "wechat_gugatool":
-            raise ChannelParseError("当前渠道不支持视频号换短链")
+            raise LinkParseError("当前渠道不支持视频号换短链")
         try:
             result = call_command(
                 channel,
@@ -141,11 +126,11 @@ def get_share_url_via_gugatool(
                 purpose="wechat_channel_share_url",
             )
         except RuntimeError as exc:
-            raise ChannelParseError("获取视频号分享短链失败") from exc
+            raise LinkParseError("获取视频号分享短链失败") from exc
 
     share_url = extract_share_url(result)
     if not share_url:
-        raise ChannelParseError("获取视频号分享短链失败")
+        raise LinkParseError("获取视频号分享短链失败")
     return share_url
 
 
@@ -157,12 +142,10 @@ def parse_share_url(
     share_url: str,
     timeout_seconds: float,
 ) -> Mapping[str, Any]:
-    """调用旧 dudunas 或新 parse_sph 接口，返回原始 JSON。"""
-
     base = str(api_url or "").strip() or DEFAULT_PARSE_API_URL
     parsed = urlsplit(base)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ChannelParseError("视频号解析接口地址无效")
+        raise LinkParseError("视频号解析接口地址无效")
 
     params = {"url": share_url}
     if api_secret and "dudunas" in base.lower():
@@ -176,15 +159,13 @@ def parse_share_url(
             max_response_bytes=PARSE_RESPONSE_MAX_BYTES,
         )
     except (PluginHttpError, ValueError) as exc:
-        raise ChannelParseError("视频号解析接口请求失败") from exc
+        raise LinkParseError("视频号解析接口请求失败") from exc
     if not isinstance(payload, Mapping):
-        raise ChannelParseError("视频号解析接口返回格式无效")
+        raise LinkParseError("视频号解析接口返回格式无效")
     return payload
 
 
 def normalize_parse_result(payload: Mapping[str, Any], share_url: str) -> dict[str, Any]:
-    """兼容旧 dudunas、新 parse_sph 和常见嵌套字段。"""
-
     root = payload if isinstance(payload, Mapping) else {}
     data = root.get("data") if isinstance(root.get("data"), Mapping) else root
     nested = data.get("data") if isinstance(data.get("data"), Mapping) else {}
@@ -222,7 +203,7 @@ def normalize_parse_result(payload: Mapping[str, Any], share_url: str) -> dict[s
     if not video_url and isinstance(nested, Mapping):
         video_url = _first_text(nested, ("videoUrl", "video_url", "playUrl", "play_url"))
     if not video_url:
-        raise ChannelParseError("视频号解析结果没有视频直链")
+        raise LinkParseError("视频号解析结果没有视频直链")
 
     cover_url = _first_text(feed, ("coverUrl", "cover_url", "cover", "thumbUrl", "thumb_url"))
     if not cover_url:
@@ -232,12 +213,6 @@ def normalize_parse_result(payload: Mapping[str, Any], share_url: str) -> dict[s
         )
     if not cover_url:
         cover_url = _first_text(root, ("cover_url", "coverUrl", "cover", "thumb", "thumbUrl"))
-    if not cover_url and isinstance(feed.get("images"), list):
-        for image in feed["images"]:
-            if isinstance(image, Mapping):
-                cover_url = _first_text(image, ("url", "url_list", "urlList"))
-                if cover_url:
-                    break
 
     title = (
         _first_text(feed, ("description", "desc", "title"))
@@ -249,9 +224,8 @@ def normalize_parse_result(payload: Mapping[str, Any], share_url: str) -> dict[s
         or _first_text(data, ("author", "nickname", "user_name"))
         or _first_text(root, ("author", "nickname"))
     )
-
     return {
-        "video_url": _safe_http_url(video_url, "视频号视频地址无效"),
+        "video_url": _safe_http_url(video_url),
         "cover_url": _optional_http_url(cover_url),
         "title": title[:200],
         "author": author[:100],
@@ -259,65 +233,84 @@ def normalize_parse_result(payload: Mapping[str, Any], share_url: str) -> dict[s
     }
 
 
-def build_replies(
-    client: PluginHttpClient,
-    media: Mapping[str, Any],
-    *,
-    send_video: bool,
-    max_video_size_mb: int,
-    timeout_seconds: float,
-) -> list[dict[str, Any]]:
-    """构造链接卡片；视频体积可确认且不超限时才追加视频回复。"""
+def match_context(context: Any, config: Mapping[str, Any]) -> bool:
+    content = str(_ctx_get(context, "content", "") or "")
+    if extract_sph_url(content):
+        return True
+    normalized = _ctx_get(context, "normalized_event", {}) or {}
+    details = normalized.get("details") if isinstance(normalized, Mapping) else {}
+    object_id, _ = extract_finder_ids(details, content)
+    return bool(object_id) and _channel_type(context) == "wechat_gugatool"
 
-    video_url = str(media.get("video_url") or "").strip()
-    title = str(media.get("title") or "").strip()
-    author = str(media.get("author") or "").strip()
 
-    card_title = "微信视频号"
-    if author:
-        card_title += f" - {author}"
-    if title:
-        card_title += f" | {title[:20]}"
-    replies: list[dict[str, Any]] = [
-        link_reply(
-            url=video_url,
-            title=card_title[:120],
-            description=title[:300],
-            thumb_url=str(media.get("cover_url") or ""),
+def parse_context(context: Any, config: Mapping[str, Any], client: PluginHttpClient) -> LinkParseResult:
+    content = str(_ctx_get(context, "content", "") or "")
+    normalized = _ctx_get(context, "normalized_event", {}) or {}
+    details = normalized.get("details") if isinstance(normalized, Mapping) else {}
+    share_url = extract_sph_url(content)
+
+    if not share_url:
+        object_id, object_nonce_id = extract_finder_ids(details, content)
+        if not object_id:
+            raise LinkParseError("消息中没有可识别的微信视频号内容")
+        if _channel_type(context) != "wechat_gugatool":
+            raise LinkParseError("当前渠道无法换取视频号分享短链")
+        execution = _ctx_get(context, "execution", None)
+        if execution is None:
+            raise LinkParseError("缺少视频号渠道上下文")
+        share_url = get_share_url_via_gugatool(
+            tenant_id=int(getattr(execution, "tenant_id", 0) or 0),
+            channel_id=int(getattr(execution, "channel_id", 0) or 0),
+            object_id=object_id,
+            object_nonce_id=object_nonce_id,
+            timeout_seconds=min(10.0, float(config.get("timeout_seconds") or 25)),
         )
-    ]
-    if send_video and _video_size_allowed(client, video_url, max_video_size_mb, timeout_seconds):
-        replies.append(video_reply(video_url=video_url))
-    return replies
+
+    payload = parse_share_url(
+        client,
+        api_url=str(config.get("wechat_channel_parse_api_url") or DEFAULT_PARSE_API_URL),
+        api_secret=str(config.get("wechat_channel_parse_api_secret") or ""),
+        share_url=share_url,
+        timeout_seconds=float(config.get("timeout_seconds") or 25),
+    )
+    media = normalize_parse_result(payload, share_url)
+    video_url = str(media["video_url"])
+    return LinkParseResult(
+        platform="wechat_channel",
+        display_name="微信视频号",
+        title=str(media.get("title") or ""),
+        text=str(media.get("title") or ""),
+        author=str(media.get("author") or ""),
+        url=video_url,
+        media=(
+            LinkMedia(
+                kind="video",
+                url=video_url,
+                cover_url=str(media.get("cover_url") or ""),
+                title=str(media.get("title") or ""),
+            ),
+        ),
+    )
 
 
-def _video_size_allowed(
-    client: PluginHttpClient,
-    video_url: str,
-    max_video_size_mb: int,
-    timeout_seconds: float,
-) -> bool:
-    """HEAD 能确认 Content-Length 且不超过上限时才发视频；否则只发卡片。"""
+def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> LinkParseResult:
+    """视频号没有统一的 URL 解析入口，走 match_context/parse_context。"""
 
-    try:
-        response = client.request(
-            "HEAD",
-            video_url,
-            total_timeout_seconds=max(3.0, min(float(timeout_seconds), 10.0)),
-            max_redirects=2,
-        )
-    except PluginHttpError:
-        return False
-    raw_length = response.headers.get("content-length") or response.headers.get("Content-Length")
-    if not raw_length:
-        return False
-    try:
-        content_length = int(raw_length)
-    except (TypeError, ValueError):
-        return False
-    if content_length <= 0:
-        return False
-    return content_length <= max(1, int(max_video_size_mb)) * 1024 * 1024
+    raise LinkParseError("请使用视频号卡片或 sph 短链")
+
+
+def _ctx_get(context: Any, key: str, default: Any = None) -> Any:
+    if isinstance(context, Mapping):
+        return context.get(key, default)
+    return getattr(context, key, default)
+
+
+def _channel_type(context: Any) -> str:
+    value = str(_ctx_get(context, "channel_type", "") or "")
+    if value:
+        return value
+    execution = _ctx_get(context, "execution", None)
+    return str(getattr(execution, "channel_type", "") or "")
 
 
 def _first_text(source: Mapping[str, Any] | None, keys: tuple[str, ...]) -> str:
@@ -339,16 +332,28 @@ def _first_match(pattern: re.Pattern[str], text: str) -> str:
     return match.group(1).strip() if match else ""
 
 
-def _safe_http_url(value: str, error: str) -> str:
+def _safe_http_url(value: str) -> str:
     candidate = html.unescape(str(value or "").strip())
     parsed = urlsplit(candidate)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ChannelParseError(error)
+        raise LinkParseError("视频号视频地址无效")
     return candidate
 
 
 def _optional_http_url(value: str) -> str:
     try:
-        return _safe_http_url(value, "视频号封面地址无效")
-    except ChannelParseError:
+        return _safe_http_url(value)
+    except LinkParseError:
         return ""
+
+
+SPEC = ParserSpec(
+    code="wechat_channel",
+    display_name="微信视频号",
+    patterns=(),
+    parse=parse,
+    match_context=match_context,
+    parse_context=parse_context,
+)
+
+register_parser(SPEC)
