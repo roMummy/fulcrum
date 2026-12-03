@@ -84,7 +84,9 @@ def extract_finder_media(details: Mapping[str, Any] | None, content: str = "") -
     feed = appmsg.get("video_channel") if isinstance(appmsg.get("video_channel"), Mapping) else {}
     raw = html.unescape(str(payload.get("content_xml") or content or ""))
     match = FINDER_FEED_XML_RE.search(raw)
-    xml = match.group(1) if match else raw
+    if match is None:
+        return {}
+    xml = match.group(1)
 
     video_url = _xml_value(FINDER_MEDIA_URL_XML_RE, xml)
     if not video_url:
