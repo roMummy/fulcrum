@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -13,7 +14,17 @@ from app.core.tenant_context import tenant_scope
 from app.core.tenant_db import open_tenant_session
 from app.models.entities import Channel, Message, WorkWechatContact
 from app.services.guga_agent import service
-from app.services.guga_agent.contract import COMMAND_NAMES, GugaAgentError
+from app.services.guga_agent.contract import COMMAND_NAMES, COMMAND_RUNNING_TIMEOUT_SECONDS, GugaAgentError
+
+
+def test_command_timeout_grows_for_large_payloads() -> None:
+    small = SimpleNamespace(payload_json=json.dumps({"command": {"params": {}}}))
+    assert service._command_timeout_seconds(small) == COMMAND_RUNNING_TIMEOUT_SECONDS
+
+    large = SimpleNamespace(
+        payload_json=json.dumps({"__storage__": "file", "payload_size": 140 * 1024 * 1024})
+    )
+    assert service._command_timeout_seconds(large) > COMMAND_RUNNING_TIMEOUT_SECONDS
 
 
 @pytest.fixture()

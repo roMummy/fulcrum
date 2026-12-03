@@ -412,7 +412,8 @@ def get_command_result(db: Session, channel: Channel, request_id: str) -> dict[s
 def reap_stale_commands(db: Session, channel: Channel) -> int:
     """回收领取后超时未回报的命令;发送类不自动重试,避免重复消息。"""
 
-    cutoff = now_shanghai() - timedelta(seconds=COMMAND_RUNNING_TIMEOUT_SECONDS)
+    current_time = now_shanghai()
+    cutoff = current_time - timedelta(seconds=COMMAND_RUNNING_TIMEOUT_SECONDS)
     jobs = db.scalars(
         select(TaskJob).where(
             TaskJob.job_type == JOB_TYPE,
@@ -423,6 +424,9 @@ def reap_stale_commands(db: Session, channel: Channel) -> int:
     ).all()
     reaped = 0
     for job in jobs:
+        if job.locked_at and job.locked_at >= current_time - timedelta(seconds=_command_timeout_seconds(job)):
+            # 含大体积 base64 的发送命令按负载大小放宽，手机下载和上传都需要时间。
+            continue
         data = parse_job_payload(job)
         if int(data.get("channel_id") or 0) != int(channel.id):
             continue
@@ -434,6 +438,25 @@ def reap_stale_commands(db: Session, channel: Channel) -> int:
     if reaped:
         db.commit()
     return reaped
+
+
+def _command_timeout_seconds(job: TaskJob) -> int:
+    """大命令的 base64 媒体需要更长时间；按载荷每 MB 额外预留 3 秒。"""
+
+    try:
+        stored = json.loads(job.payload_json or "{}")
+    except (TypeError, ValueError):
+        return COMMAND_RUNNING_TIMEOUT_SECONDS
+    if not isinstance(stored, dict) or stored.get("__storage__") != "file":
+        return COMMAND_RUNNING_TIMEOUT_SECONDS
+    try:
+        size_bytes = int(stored.get("payload_size") or 0)
+    except (TypeError, ValueError):
+        size_bytes = 0
+    return min(
+        COMMAND_RUNNING_TIMEOUT_SECONDS + max(0, size_bytes // (1024 * 1024)) * 3,
+        1800,
+    )
 
 
 def mark_event_seen(channel: Channel, payload: dict[str, Any]) -> str:

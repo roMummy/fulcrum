@@ -193,7 +193,18 @@ def test_bilibili_quality_override() -> None:
     assert any("qn=64" in url for url in client.requests)
 
 
-def test_build_replies_caps_video_for_gugatool() -> None:
+def test_build_replies_caps_video_for_gugatool(monkeypatch) -> None:
+    from plugins.link_parser import service
+
+    downloads: list[int] = []
+
+    def fake_download(client, media, timeout, max_bytes, default_user_agent=""):
+        downloads.append(max_bytes)
+        return b"video"
+
+    monkeypatch.setattr(service, "_download", fake_download)
+    monkeypatch.setattr(service, "_download_cover", lambda *args, **kwargs: b"cover")
+
     result = LinkParseResult(
         platform="bilibili",
         display_name="B站",
@@ -201,15 +212,54 @@ def test_build_replies_caps_video_for_gugatool() -> None:
         url="https://www.bilibili.com/video/BV1GJ411x7h7",
         media=(LinkMedia(kind="video", url="https://video.example/bili.mp4", headers={"Referer": "https://www.bilibili.com/"}),),
     )
-    config = {"send_text": False, "send_link_card": False, "max_video_size_mb": 30, "timeout_seconds": 10}
+    config = {"send_text": False, "send_link_card": False, "max_video_size_mb": 100, "timeout_seconds": 10}
 
-    client = _FakeClient()
-    build_replies(client, result, config, channel_type="wechat_gugatool")
-    assert client.request_calls[0][1]["max_response_bytes"] == 14 * 1024 * 1024
+    build_replies(_FakeClient(), result, config, channel_type="wechat_gugatool")
+    assert downloads[-1] == 100 * 1024 * 1024
 
-    client = _FakeClient()
-    build_replies(client, result, config, channel_type="wechat_ipad")
-    assert client.request_calls[0][1]["max_response_bytes"] == 30 * 1024 * 1024
+    build_replies(_FakeClient(), result, config, channel_type="wechat_ipad")
+    assert downloads[-1] == 40 * 1024 * 1024
+
+
+def test_build_replies_downloads_large_video_in_ranges(monkeypatch) -> None:
+    from plugins.link_parser import service
+
+    monkeypatch.setattr(service, "PLUGIN_MAX_RESPONSE_BYTES", 4)
+    monkeypatch.setattr(service, "VIDEO_RANGE_CHUNK_BYTES", 4)
+    body = b"0123456789"
+
+    class _RangeClient(_FakeClient):
+        def request(self, method: str, url: str, **kwargs):
+            self.request_calls.append((url, kwargs))
+            range_header = str(kwargs["headers"].get("Range") or "")
+            if not range_header:
+                return _FakeResponse(body=b"cover", url=url)
+            start, end = (int(part) for part in range_header.removeprefix("bytes=").split("-"))
+            return _FakeResponse(body=body[start : end + 1], url=url, status_code=206)
+
+    result = LinkParseResult(
+        platform="bilibili",
+        display_name="B站",
+        title="标题",
+        url="https://www.bilibili.com/video/BV1GJ411x7h7",
+        media=(
+            LinkMedia(
+                kind="video",
+                url="https://video.example/bili.mp4",
+                cover_url="https://img.example/cover.jpg",
+                headers={"Referer": "https://www.bilibili.com/"},
+            ),
+        ),
+    )
+    replies = build_replies(
+        _RangeClient(),
+        result,
+        {"send_text": False, "send_link_card": False, "max_video_size_mb": 10, "timeout_seconds": 10},
+        channel_type="wechat_gugatool",
+    )
+
+    assert replies[0]["type"] == "video"
+    assert len(replies[0]["base64"]) == 16
 
 
 def test_build_replies_text_card_image_and_video() -> None:

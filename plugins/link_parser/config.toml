@@ -13,7 +13,7 @@ chat_types = ["direct", "group"]
 message_types = ["text", "app", "link"]
 priority = 100
 consume_policy = "continue"
-timeout_ms = 60000
+timeout_ms = 180000
 
 [matcher]
 # 先由插件自定义 matcher 识别平台，关键词只负责让所有链接进入候选。
@@ -387,9 +387,9 @@ label = "视频下载上限（MB）"
 kind = "number"
 default = 30
 min = 1
-max = 40
+max = 100
 group = "发送设置"
-hint = "超过上限只发送链接卡片；远程视频地址可直接发送时不受此限制。"
+hint = "超过上限只发送链接卡片；咕嘎渠道最高支持 100MB，大文件下载会更慢。"
 
 [[config.fields]]
 key = "force_download_video"

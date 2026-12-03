@@ -26,9 +26,12 @@ DEFAULT_USER_AGENT = (
 )
 DEFAULT_MAX_IMAGE_MB = 8
 DEFAULT_MAX_VIDEO_MB = 30
-MAX_VIDEO_BASE64_MB = 40
-# 咕嘎渠道走手机端轮询命令，base64 超过 20MB 会被拒收并卡住后续命令。
-GUGATOOL_MAX_VIDEO_MB = 14
+MAX_VIDEO_DOWNLOAD_MB = 40
+# 咕嘎渠道走手机端领取 base64，支持到 100MB；其他渠道保持原有 40MB 上限。
+GUGATOOL_MAX_VIDEO_MB = 100
+# 插件 HTTP 客户端单次响应上限是 32MB，更大的视频需要按 Range 分段下载。
+PLUGIN_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+VIDEO_RANGE_CHUNK_BYTES = 8 * 1024 * 1024
 MAX_IMAGES = 9
 MAX_TEXT_CHARS = 1500
 
@@ -198,12 +201,13 @@ def build_replies(
     send_video = _as_bool(config.get("send_video"), default=True)
     max_images = _bounded_int(config.get("max_images"), MAX_IMAGES, 1, 20)
     max_image_bytes = _bounded_int(config.get("max_image_size_mb"), DEFAULT_MAX_IMAGE_MB, 1, 30) * 1024 * 1024
+    video_cap_mb = MAX_VIDEO_DOWNLOAD_MB
+    if str(channel_type or "").strip().lower() == "wechat_gugatool":
+        video_cap_mb = GUGATOOL_MAX_VIDEO_MB
     max_video_mb = min(
         _bounded_int(config.get("max_video_size_mb"), DEFAULT_MAX_VIDEO_MB, 1, 100),
-        MAX_VIDEO_BASE64_MB,
+        video_cap_mb,
     )
-    if str(channel_type or "").strip().lower() == "wechat_gugatool":
-        max_video_mb = min(max_video_mb, GUGATOOL_MAX_VIDEO_MB)
     force_download_video = _as_bool(config.get("force_download_video"), default=False)
 
     seen: set[tuple[str, str]] = set()
@@ -273,17 +277,59 @@ def _download(
     headers = dict(media.headers or {})
     if default_user_agent:
         headers.setdefault("User-Agent", default_user_agent)
-    response = client.request(
-        "GET",
-        media.url,
-        headers=headers,
-        total_timeout_seconds=timeout,
-        max_response_bytes=max(1, int(max_bytes)),
-        max_redirects=3,
-    )
-    if response.status_code >= 400 or not response.body:
-        return b""
-    return response.body
+    limit = max(1, int(max_bytes))
+    if limit <= PLUGIN_MAX_RESPONSE_BYTES:
+        response = client.request(
+            "GET",
+            media.url,
+            headers=headers,
+            total_timeout_seconds=timeout,
+            max_response_bytes=limit,
+            max_redirects=3,
+        )
+        if response.status_code >= 400 or not response.body:
+            return b""
+        return response.body
+    return _download_ranges(client, media.url, headers, timeout, limit)
+
+
+def _download_ranges(
+    client: PluginHttpClient,
+    url: str,
+    headers: Mapping[str, str],
+    timeout: float,
+    max_bytes: int,
+) -> bytes:
+    """超过单次响应上限的视频按 Range 分段拉取，避免被 32MB 保护截断。"""
+
+    chunks: list[bytes] = []
+    total = 0
+    chunk_bytes = max(1, min(VIDEO_RANGE_CHUNK_BYTES, max_bytes))
+    chunk_timeout = max(float(timeout), 60.0)
+    while total < max_bytes:
+        want = min(chunk_bytes, max_bytes - total)
+        ranged_headers = dict(headers)
+        ranged_headers["Range"] = f"bytes={total}-{total + want - 1}"
+        response = client.request(
+            "GET",
+            url,
+            headers=ranged_headers,
+            total_timeout_seconds=chunk_timeout,
+            max_response_bytes=want,
+            max_redirects=3,
+        )
+        if response.status_code == 416:
+            break
+        if response.status_code not in {200, 206} or not response.body:
+            return b""
+        chunks.append(response.body)
+        total += len(response.body)
+        if response.status_code == 200:
+            # 服务端忽略 Range 时只会返回完整文件；超过单次上限会在客户端被拒绝。
+            break
+        if len(response.body) < want:
+            break
+    return b"".join(chunks)
 
 
 def _download_cover(
