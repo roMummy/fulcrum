@@ -417,6 +417,7 @@ def test_appmsg_video_channel_extracts_finder_feed() -> None:
     xml = (
         "<msg><appmsg><title>当前微信版本不支持展示该内容，请升级至最新版本。</title><type>51</type>"
         "<finderFeed><objectId><![CDATA[15057483877242116331]]></objectId>"
+        "<objectNonceId><![CDATA[11234924981220583189_0_0_0_0_0_59a861de]]></objectNonceId>"
         "<feedType><![CDATA[4]]></feedType><nickname><![CDATA[和美永宁村]]></nickname>"
         "<avatar><![CDATA[https://example.com/avatar.jpg]]></avatar>"
         "<desc><![CDATA[两层方正农房，屋前屋后视野开阔]]></desc>"
@@ -434,6 +435,7 @@ def test_appmsg_video_channel_extracts_finder_feed() -> None:
     feed = normalized["details"]["appmsg"]["video_channel"]
     assert feed["nickname"] == "和美永宁村"
     assert feed["object_id"] == "15057483877242116331"
+    assert feed["object_nonce_id"] == "11234924981220583189_0_0_0_0_0_59a861de"
     assert feed["description"] == "两层方正农房，屋前屋后视野开阔"
     assert feed["avatar_url"] == "https://example.com/avatar.jpg"
     assert feed["feed_type"] == "4"

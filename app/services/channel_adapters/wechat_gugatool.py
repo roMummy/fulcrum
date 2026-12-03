@@ -1167,6 +1167,7 @@ def _appmsg_video_channel(appmsg: ElementTree.Element) -> dict[str, Any]:
         return {}
     info: dict[str, Any] = {
         "object_id": _node_text(feed, "objectId", 100),
+        "object_nonce_id": _node_text(feed, "objectNonceId", 200),
         "nickname": _node_text(feed, "nickname", 200),
         "description": _node_text(feed, "desc", 1000),
         "avatar_url": _node_text(feed, "avatar", 1000),
