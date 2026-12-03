@@ -239,6 +239,10 @@ def build_replies(
                 if media.headers or force_download_video:
                     body = _load_video(client, media, timeout, max_video_mb * 1024 * 1024, user_agent)
                     if not body:
+                        # 视频过大或转码失败时至少把封面发出去，避免整条消息只剩链接。
+                        cover = _download_cover(client, media, timeout, max_image_bytes, user_agent)
+                        if cover:
+                            replies.append(image_reply(base64_data=base64.b64encode(cover).decode("ascii")))
                         continue
                     cover = _download_cover(client, media, timeout, max_image_bytes, user_agent)
                     kwargs: dict[str, Any] = {"video_base64": base64.b64encode(body).decode("ascii")}
@@ -350,9 +354,9 @@ def _transcode_video(media: LinkMedia, max_bytes: int, default_user_agent: str =
     header_text = "".join(f"{key}: {value}\r\n" for key, value in headers.items() if value)
     duration = float(media.duration or 0)
     if duration > 0:
-        # 目标约为渠道上限的一半，避免 base64 膨胀后再次超限。
-        target_bps = max_bytes * 8 * 0.5 / duration
-        video_kbps = max(200, min(2500, int((target_bps - 64000) / 1000)))
+        # 目标约为渠道上限的 40%，480P 足够聊天播放，也避免手机端等待过久。
+        target_bps = max_bytes * 8 * 0.4 / duration
+        video_kbps = max(200, min(1200, int((target_bps - 64000) / 1000)))
         rate_args = [
             "-b:v",
             f"{video_kbps}k",
@@ -362,7 +366,7 @@ def _transcode_video(media: LinkMedia, max_bytes: int, default_user_agent: str =
             f"{video_kbps * 2}k",
         ]
     else:
-        rate_args = ["-crf", "30", "-maxrate", "2000k", "-bufsize", "4000k"]
+        rate_args = ["-crf", "32", "-maxrate", "1200k", "-bufsize", "2400k"]
 
     with tempfile.TemporaryDirectory(prefix="link_parser_video_") as tmp_dir:
         output = Path(tmp_dir) / "out.mp4"
@@ -378,11 +382,15 @@ def _transcode_video(media: LinkMedia, max_bytes: int, default_user_agent: str =
             "0:a?",
             "-sn",
             "-vf",
-            "scale='min(1280,iw)':-2",
+            "scale='min(854,iw)':-2",
+            "-r",
+            "30",
             "-c:v",
             "libx264",
             "-preset",
             "ultrafast",
+            "-threads",
+            "2",
             *rate_args,
             "-c:a",
             "aac",
@@ -398,7 +406,7 @@ def _transcode_video(media: LinkMedia, max_bytes: int, default_user_agent: str =
                 check=False,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=150,
+                timeout=120,
             )
         except (OSError, subprocess.TimeoutExpired):
             return b""
