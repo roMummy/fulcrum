@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -42,6 +43,9 @@ GUGATOOL_SAFE_VIDEO_MB = 14
 # 插件 HTTP 客户端单次响应上限是 32MB，更大的视频需要按 Range 分段下载。
 PLUGIN_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 VIDEO_RANGE_CHUNK_BYTES = 8 * 1024 * 1024
+# 转码前先把源文件拉到本地；超过体积或时间预算就放弃，避免拖垮插件执行。
+MAX_TRANSCODE_SOURCE_BYTES = 600 * 1024 * 1024
+TRANSCODE_DOWNLOAD_SECONDS = 100
 MAX_IMAGES = 9
 MAX_TEXT_CHARS = 1500
 
@@ -303,51 +307,59 @@ def _load_video(
         try:
             return _download(client, media, timeout, limit, default_user_agent)
         except PluginHttpResponseTooLarge:
-            return _transcode_video(media, limit, default_user_agent)
+            return _transcode_video(client, media, limit, default_user_agent)
 
     total = _remote_total_bytes(client, media, timeout, default_user_agent)
     if total > limit:
-        return _transcode_video(media, limit, default_user_agent)
+        return _transcode_video(client, media, limit, default_user_agent)
     try:
         return _download(client, media, timeout, limit, default_user_agent)
     except (_VideoTooLarge, PluginHttpResponseTooLarge):
-        return _transcode_video(media, limit, default_user_agent)
+        return _transcode_video(client, media, limit, default_user_agent)
 
 
-def _transcode_video(media: LinkMedia, max_bytes: int, default_user_agent: str = "") -> bytes:
+def _transcode_video(
+    client: PluginHttpClient,
+    media: LinkMedia,
+    max_bytes: int,
+    default_user_agent: str = "",
+) -> bytes:
     """把超限视频压成 480P H.264；失败返回空字节，由调用方降级为封面图。"""
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return b""
-    headers = dict(media.headers or {})
-    if default_user_agent:
-        headers.setdefault("User-Agent", default_user_agent)
-    header_text = "".join(f"{key}: {value}\r\n" for key, value in headers.items() if value)
-    duration = float(media.duration or 0) or _probe_duration(media, header_text)
-    if duration > 0:
-        # 目标约为上限的 75%，给容器开销留余量。
-        target_bps = max_bytes * 8 * 0.75 / duration
-        video_kbps = max(150, min(2000, int((target_bps - 64000) / 1000)))
-        rate_args = [
-            "-b:v",
-            f"{video_kbps}k",
-            "-maxrate",
-            f"{video_kbps}k",
-            "-bufsize",
-            f"{video_kbps * 2}k",
-        ]
-    else:
-        rate_args = ["-crf", "30", "-maxrate", "900k", "-bufsize", "1800k"]
-
     with tempfile.TemporaryDirectory(prefix="link_parser_video_") as tmp_dir:
+        source = Path(tmp_dir) / "source.mp4"
+        # ffmpeg 自带的 HTTP 读取很慢，先用插件客户端把源文件拉到本地。
+        if not _download_to_file(client, media, source, MAX_TRANSCODE_SOURCE_BYTES, default_user_agent):
+            return b""
+        duration = _probe_duration(source) or float(media.duration or 0)
+        if duration > 0:
+            # 目标约为上限的 75%，给容器开销留余量。
+            target_bps = max_bytes * 8 * 0.75 / duration
+            video_kbps = max(150, min(2000, int((target_bps - 64000) / 1000)))
+            rate_args = [
+                "-b:v",
+                f"{video_kbps}k",
+                "-maxrate",
+                f"{video_kbps}k",
+                "-bufsize",
+                f"{video_kbps * 2}k",
+            ]
+        else:
+            rate_args = ["-crf", "30", "-maxrate", "900k", "-bufsize", "1800k"]
+
         output = Path(tmp_dir) / "out.mp4"
-        command = [ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error"]
-        if header_text:
-            command += ["-headers", header_text]
-        command += [
+        command = [
+            ffmpeg,
+            "-y",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
             "-i",
-            media.url,
+            str(source),
             "-map",
             "0:v:0",
             "-map",
@@ -389,16 +401,67 @@ def _transcode_video(media: LinkMedia, max_bytes: int, default_user_agent: str =
     return body if 0 < len(body) <= max_bytes else b""
 
 
-def _probe_duration(media: LinkMedia, header_text: str) -> float:
-    """用 ffprobe 读取远程视频时长；失败返回 0，改用固定码率转码。"""
+def _download_to_file(
+    client: PluginHttpClient,
+    media: LinkMedia,
+    path: Path,
+    max_bytes: int,
+    default_user_agent: str = "",
+) -> int:
+    """按 Range 分块把视频写到本地文件；超过时间或体积预算返回 0。"""
+
+    headers = dict(media.headers or {})
+    if default_user_agent:
+        headers.setdefault("User-Agent", default_user_agent)
+    total = _remote_total_bytes(client, media, 20, default_user_agent)
+    if total > max_bytes:
+        return 0
+    deadline = time.monotonic() + TRANSCODE_DOWNLOAD_SECONDS
+    written = 0
+    chunk_bytes = VIDEO_RANGE_CHUNK_BYTES
+    try:
+        with path.open("wb") as handle:
+            while written < max_bytes:
+                if time.monotonic() > deadline:
+                    return 0
+                end = written + chunk_bytes - 1
+                response = client.request(
+                    "GET",
+                    media.url,
+                    headers={**headers, "Range": f"bytes={written}-{end}"},
+                    total_timeout_seconds=30,
+                    max_response_bytes=chunk_bytes + 1,
+                    max_redirects=3,
+                )
+                if response.status_code == 416:
+                    break
+                if response.status_code not in {200, 206} or not response.body:
+                    return 0
+                handle.write(response.body)
+                written += len(response.body)
+                if response.status_code == 200 or len(response.body) < chunk_bytes:
+                    break
+    except (OSError, PluginHttpError):
+        return 0
+    return written
+
+
+def _probe_duration(path: Path) -> float:
+    """用 ffprobe 读取本地视频时长；失败返回 0，改用固定码率转码。"""
 
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
         return 0.0
-    command = [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]
-    if header_text:
-        command += ["-headers", header_text]
-    command.append(media.url)
+    command = [
+        ffprobe,
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=nw=1:nk=1",
+        str(path),
+    ]
     try:
         completed = subprocess.run(
             command,

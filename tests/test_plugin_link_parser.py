@@ -396,7 +396,7 @@ def test_load_video_transcodes_oversized_source(monkeypatch) -> None:
     monkeypatch.setattr(
         service,
         "_transcode_video",
-        lambda media, max_bytes, default_user_agent="": calls.append(max_bytes) or b"transcoded",
+        lambda client, media, max_bytes, default_user_agent="": calls.append(max_bytes) or b"transcoded",
     )
 
     class _RangeProbeClient:
