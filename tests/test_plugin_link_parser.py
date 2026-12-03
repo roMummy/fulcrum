@@ -388,16 +388,10 @@ def test_download_ranges_rejects_oversized_source() -> None:
         service._download_ranges(_BigClient(), "https://video.example/x.mp4", {}, 10, 10)
 
 
-def test_load_video_transcodes_when_source_exceeds_limit(monkeypatch) -> None:
+def test_load_video_skips_oversized_source(monkeypatch) -> None:
     from plugins.link_parser import service
 
     monkeypatch.setattr(service, "PLUGIN_MAX_RESPONSE_BYTES", 4)
-    calls: list[int] = []
-    monkeypatch.setattr(
-        service,
-        "_transcode_video",
-        lambda media, max_bytes, default_user_agent="": calls.append(max_bytes) or b"transcoded",
-    )
 
     class _RangeProbeClient:
         def request(self, method: str, url: str, **kwargs):
@@ -413,10 +407,38 @@ def test_load_video_transcodes_when_source_exceeds_limit(monkeypatch) -> None:
         url="https://video.example/x.mp4",
         headers={"Referer": "https://www.xiaoheihe.cn/"},
     )
-    body = service._load_video(_RangeProbeClient(), media, 10, 100)
 
-    assert body == b"transcoded"
-    assert calls == [100]
+    assert service._load_video(_RangeProbeClient(), media, 10, 100) == b""
+
+
+def test_build_replies_sends_cover_when_video_too_large(monkeypatch) -> None:
+    from plugins.link_parser import service
+
+    monkeypatch.setattr(service, "_load_video", lambda *args, **kwargs: b"")
+    monkeypatch.setattr(service, "_download_cover", lambda *args, **kwargs: b"cover")
+    result = LinkParseResult(
+        platform="xiaoheihe",
+        display_name="小黑盒",
+        title="标题",
+        url="https://www.xiaoheihe.cn/app/bbs/link/abc123",
+        media=(
+            LinkMedia(
+                kind="video",
+                url="https://video.example/x.mp4",
+                cover_url="https://img.example/cover.webp",
+                headers={"Referer": "https://www.xiaoheihe.cn/"},
+            ),
+        ),
+    )
+
+    replies = build_replies(
+        _FakeClient(),
+        result,
+        {"send_text": False, "send_link_card": False, "max_video_size_mb": 100, "timeout_seconds": 10},
+        channel_type="wechat_gugatool",
+    )
+
+    assert [reply["type"] for reply in replies] == ["image"]
 
 
 def test_enabled_platforms_uses_switches_and_legacy_list() -> None:

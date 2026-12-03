@@ -5,11 +5,7 @@ from __future__ import annotations
 import base64
 import html
 import re
-import shutil
-import subprocess
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -280,7 +276,7 @@ def _summary_text(result: LinkParseResult) -> str:
 
 
 class _VideoTooLarge(PluginHttpError):
-    """源视频超过当前渠道上限，需要转码或跳过。"""
+    """源视频超过当前渠道上限，跳过视频并降级为封面图。"""
 
 
 def _load_video(
@@ -290,22 +286,22 @@ def _load_video(
     max_bytes: int,
     default_user_agent: str = "",
 ) -> bytes:
-    """按渠道上限加载视频；超过上限时用 ffmpeg 压到可发送大小。"""
+    """按渠道上限加载视频；源文件超限时返回空字节，由调用方发送封面图。"""
 
     limit = max(1, int(max_bytes))
     if limit <= PLUGIN_MAX_RESPONSE_BYTES:
         try:
             return _download(client, media, timeout, limit, default_user_agent)
         except PluginHttpResponseTooLarge:
-            return _transcode_video(media, limit, default_user_agent)
+            return b""
 
     total = _remote_total_bytes(client, media, timeout, default_user_agent)
     if total > limit:
-        return _transcode_video(media, limit, default_user_agent)
+        return b""
     try:
         return _download(client, media, timeout, limit, default_user_agent)
     except (_VideoTooLarge, PluginHttpResponseTooLarge):
-        return _transcode_video(media, limit, default_user_agent)
+        return b""
 
 
 def _remote_total_bytes(
@@ -340,81 +336,6 @@ def _remote_total_bytes(
         except (TypeError, ValueError):
             return 0
     return 0
-
-
-def _transcode_video(media: LinkMedia, max_bytes: int, default_user_agent: str = "") -> bytes:
-    """把超限视频压成 720P H.264；失败返回空字节，由调用方降级为卡片。"""
-
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        return b""
-    headers = dict(media.headers or {})
-    if default_user_agent:
-        headers.setdefault("User-Agent", default_user_agent)
-    header_text = "".join(f"{key}: {value}\r\n" for key, value in headers.items() if value)
-    duration = float(media.duration or 0)
-    if duration > 0:
-        # 目标约为渠道上限的 40%，480P 足够聊天播放，也避免手机端等待过久。
-        target_bps = max_bytes * 8 * 0.4 / duration
-        video_kbps = max(200, min(1200, int((target_bps - 64000) / 1000)))
-        rate_args = [
-            "-b:v",
-            f"{video_kbps}k",
-            "-maxrate",
-            f"{video_kbps}k",
-            "-bufsize",
-            f"{video_kbps * 2}k",
-        ]
-    else:
-        rate_args = ["-crf", "32", "-maxrate", "1200k", "-bufsize", "2400k"]
-
-    with tempfile.TemporaryDirectory(prefix="link_parser_video_") as tmp_dir:
-        output = Path(tmp_dir) / "out.mp4"
-        command = [ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error"]
-        if header_text:
-            command += ["-headers", header_text]
-        command += [
-            "-i",
-            media.url,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a?",
-            "-sn",
-            "-vf",
-            "scale='min(854,iw)':-2",
-            "-r",
-            "30",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-threads",
-            "2",
-            *rate_args,
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-            "-movflags",
-            "+faststart",
-            str(output),
-        ]
-        try:
-            subprocess.run(
-                command,
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=120,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return b""
-        try:
-            body = output.read_bytes()
-        except OSError:
-            return b""
-    return body if 0 < len(body) <= max_bytes else b""
 
 
 def _download(
