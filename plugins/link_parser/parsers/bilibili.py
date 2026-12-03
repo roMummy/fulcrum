@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import time
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlsplit
 
@@ -41,6 +42,47 @@ SPEC = ParserSpec(
 )
 
 
+_BUVID_CACHE: tuple[str, float] = ("", 0.0)
+
+
+def _ensure_buvid(
+    client: PluginHttpClient,
+    headers: Mapping[str, str],
+    timeout: float,
+) -> dict[str, str]:
+    """匿名获取 buvid3/buvid4；服务器 IP 首次请求 B 站接口常被 412，需要这组 Cookie。"""
+
+    global _BUVID_CACHE
+    current = dict(headers)
+    existing_cookie = str(current.get("Cookie") or "").strip()
+    if "buvid3=" in existing_cookie:
+        return current
+
+    cached_cookie, expires_at = _BUVID_CACHE
+    if cached_cookie and expires_at > time.monotonic():
+        current["Cookie"] = f"{existing_cookie}; {cached_cookie}".strip("; ")
+        return current
+
+    try:
+        payload = client.get_json(
+            "https://api.bilibili.com/x/frontend/finger/spi",
+            headers=dict(headers),
+            total_timeout_seconds=min(10.0, max(3.0, timeout)),
+            max_response_bytes=512 * 1024,
+        )
+    except (PluginHttpError, ValueError):
+        return current
+    data = payload.get("data") if isinstance(payload, Mapping) else {}
+    buvid3 = str((data or {}).get("b_3") or "").strip()
+    buvid4 = str((data or {}).get("b_4") or "").strip()
+    if not buvid3:
+        return current
+    cookie_value = f"buvid3={buvid3}" + (f"; buvid4={buvid4}" if buvid4 else "")
+    _BUVID_CACHE = (cookie_value, time.monotonic() + 1800)
+    current["Cookie"] = f"{existing_cookie}; {cookie_value}".strip("; ")
+    return current
+
+
 def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> LinkParseResult:
     headers = dict(context.get("headers") or {})
     headers.setdefault("Referer", "https://www.bilibili.com/")
@@ -59,6 +101,8 @@ def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> Lin
             ).url
         except PluginHttpError as exc:
             raise LinkParseError("B站短链展开失败") from exc
+
+    headers = _ensure_buvid(client, headers, timeout)
 
     if match := READ_RE.search(target):
         return _parse_article(match.group(1), url, headers, timeout, client)
@@ -101,7 +145,10 @@ def _parse_video(
     pages = data.get("pages") if isinstance(data.get("pages"), list) else []
     page = _select_page(pages, page_num)
     cid = page.get("cid") if isinstance(page, Mapping) else None
-    title = str((page.get("part") if isinstance(page, Mapping) else "") or data.get("title") or "").strip()
+    data_title = str(data.get("title") or "").strip()
+    page_part = str((page.get("part") if isinstance(page, Mapping) else "") or "").strip()
+    # 单 P 视频用作品标题；多 P 才拼接分 P 名，避免把文件名当成标题。
+    title = f"{data_title} - {page_part}" if len(pages) > 1 and page_part else (data_title or page_part)
     owner = data.get("owner") if isinstance(data.get("owner"), Mapping) else {}
     author = str(owner.get("name") or "").strip()
     cover = str(data.get("pic") or "").strip()
@@ -111,6 +158,9 @@ def _parse_video(
     if cid:
         video_url = _play_url(str(data.get("bvid") or bvid or ""), str(cid), headers, timeout, client)
         if video_url:
+            media_headers = {"Referer": "https://www.bilibili.com/"}
+            if headers.get("Cookie"):
+                media_headers["Cookie"] = str(headers["Cookie"])
             media.append(
                 LinkMedia(
                     kind="video",
@@ -118,7 +168,7 @@ def _parse_video(
                     cover_url=cover,
                     duration=duration,
                     title=title,
-                    headers={"Referer": "https://www.bilibili.com/"},
+                    headers=media_headers,
                 )
             )
     return LinkParseResult(

@@ -37,6 +37,8 @@ class _FakeClient:
         self.requests: list[str] = []
 
     def get_json(self, url: str, **kwargs):
+        if "finger/spi" in url:
+            return {"code": 0, "data": {"b_3": "buvid3-test", "b_4": "buvid4-test"}}
         for marker, payload in self.json_payloads.items():
             if marker in url:
                 return payload
@@ -156,7 +158,7 @@ def test_bilibili_parser_extracts_video_and_cover() -> None:
         client,
     )
 
-    assert result.title == "第一P"
+    assert result.title == "视频标题"
     assert result.author == "UP主"
     assert result.media[0].kind == "video"
     assert result.media[0].url == "https://video.example/bili.mp4"
