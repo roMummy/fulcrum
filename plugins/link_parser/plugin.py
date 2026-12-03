@@ -8,7 +8,23 @@ from app.core.logging import get_logger
 from app.services.plugin_runtime.contracts import PluginExecutionRequest, PluginExecutionResult
 from app.services.plugin_runtime.http_client import PluginHttpClient, PluginHttpError
 from app.services.plugin_runtime.replies import PluginReplyError, standard_replies, text_reply
-from plugins.link_parser.parsers import bilibili, kuaishou, wechat_channel, xhs  # noqa: F401  触发解析器注册
+from plugins.link_parser.parsers import (  # noqa: F401  触发解析器注册
+    acfun,
+    allcpp,
+    bilibili,
+    instagram,
+    kuaishou,
+    ncm,
+    nga,
+    tiktok,
+    twitter,
+    wechat_channel,
+    weibo,
+    xhs,
+    xiaoheihe,
+    youtube,
+    zhihu,
+)
 from plugins.link_parser.service import (
     LinkParseError,
     build_replies,

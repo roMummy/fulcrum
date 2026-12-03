@@ -8,13 +8,16 @@
 - 小红书：`xhslink.com` / `xhslink.cn` 短链、`explore`、`discovery/item`。
 - 快手：`v.kuaishou.com`、`kuaishou.com`、`chenzhongtech.com`。
 - 微信视频号：`finderFeed` 卡片和 `weixin.qq.com/sph/...` 短链；咕嘎渠道通过 `get_finder_share_url` 换短链。
+- 微博、知乎、NGA、CPP、AcFun、网易云音乐、小黑盒、TikTok、Twitter/X、YouTube、Instagram。
 
 抖音继续由现有 `douyin_parser` 处理，本插件不重复解析。
 
 ## 配置
 
-- `enabled_platforms`：启用哪些平台，默认 `bilibili`、`xhs`、`kuaishou`、`wechat_channel`。
-- `bilibili_cookies` / `xhs_cookies` / `kuaishou_cookies`：各平台 Cookie，选填。
+- `enabled_platforms`：启用哪些平台，默认包含当前已移植的全部平台。
+- 各平台 Cookie：`bilibili_cookies`、`xhs_cookies`、`kuaishou_cookies`、`weibo_cookies`、`zhihu_cookies`、`nga_cookies`、`allcpp_cookies`、`acfun_cookies`、`ncm_cookies`、`xiaoheihe_cookies`、`tiktok_cookies`、`twitter_cookies`、`youtube_cookies`、`instagram_cookies`，均选填。
+- `twitter_api_base`：Twitter/X 解析服务，默认 `https://api.fxtwitter.com`。
+- `allcpp_show_work_content` / `allcpp_text_max_length`：CPP 图文正文显示。
 - `wechat_channel_parse_api_url` / `wechat_channel_parse_api_secret`：视频号解析接口和旧 dudunas AppSecret。
 - `user_agent`、`timeout_seconds`：请求头和单次解析超时。
 - `send_text` / `send_link_card`：是否发送文字摘要和链接卡片。
@@ -36,5 +39,7 @@ Cookie 支持 `name=value; name2=value2` 形式，也支持 Netscape Cookie 文�
 
 - 微信视频号的 `finderFeed` 换短链依赖咕嘎手机端命令；其他渠道只能处理现成的 `sph` 短链。
 - 平台反爬、登录态和 Cookie 会影响成功率。
+- Twitter/X 目前依赖 FxTwitter 公开接口；YouTube/Instagram 在无 yt-dlp/gallery-dl 时只解析公开页面，失败会降级为链接卡片。
+- AcFun 视频是 m3u8 流，当前只发封面和链接卡片；网易云音频以文件形式发送。
 - B 站 Opus 公开接口不稳定，失败时会降级为链接卡片。
 - 首版不包含 AstrBot 的 HTML 渲染卡片、合并转发和下载缓存。

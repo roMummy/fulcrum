@@ -1,5 +1,37 @@
 """导入各平台解析器，完成注册。"""
 
-from plugins.link_parser.parsers import bilibili, kuaishou, wechat_channel, xhs
+from plugins.link_parser.parsers import (
+    acfun,
+    allcpp,
+    bilibili,
+    instagram,
+    kuaishou,
+    ncm,
+    nga,
+    tiktok,
+    twitter,
+    wechat_channel,
+    weibo,
+    xhs,
+    xiaoheihe,
+    youtube,
+    zhihu,
+)
 
-__all__ = ["bilibili", "kuaishou", "wechat_channel", "xhs"]
+__all__ = [
+    "acfun",
+    "allcpp",
+    "bilibili",
+    "instagram",
+    "kuaishou",
+    "ncm",
+    "nga",
+    "tiktok",
+    "twitter",
+    "wechat_channel",
+    "weibo",
+    "xhs",
+    "xiaoheihe",
+    "youtube",
+    "zhihu",
+]
