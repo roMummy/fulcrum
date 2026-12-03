@@ -5,7 +5,11 @@ from __future__ import annotations
 import base64
 import html
 import re
+import shutil
+import subprocess
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -33,6 +37,8 @@ DEFAULT_MAX_VIDEO_MB = 30
 MAX_VIDEO_DOWNLOAD_MB = 40
 # 咕嘎渠道走手机端领取 base64，支持到 100MB；其他渠道保持原有 40MB 上限。
 GUGATOOL_MAX_VIDEO_MB = 100
+# 手机端实测 28MB base64 会卡死，超过这个大小的视频先转码再发。
+GUGATOOL_SAFE_VIDEO_MB = 14
 # 插件 HTTP 客户端单次响应上限是 32MB，更大的视频需要按 Range 分段下载。
 PLUGIN_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 VIDEO_RANGE_CHUNK_BYTES = 8 * 1024 * 1024
@@ -212,6 +218,10 @@ def build_replies(
         _bounded_int(config.get("max_video_size_mb"), DEFAULT_MAX_VIDEO_MB, 1, 100),
         video_cap_mb,
     )
+    # 超过手机端可靠接收大小的视频先转码，避免命令卡死导致只收到文字。
+    send_video_mb = max_video_mb
+    if str(channel_type or "").strip().lower() == "wechat_gugatool":
+        send_video_mb = min(send_video_mb, GUGATOOL_SAFE_VIDEO_MB)
     force_download_video = _as_bool(config.get("force_download_video"), default=False)
 
     seen: set[tuple[str, str]] = set()
@@ -233,7 +243,7 @@ def build_replies(
                     image_count += 1
             elif media.kind == "video" and send_video:
                 if media.headers or force_download_video:
-                    body = _load_video(client, media, timeout, max_video_mb * 1024 * 1024, user_agent)
+                    body = _load_video(client, media, timeout, send_video_mb * 1024 * 1024, user_agent)
                     if not body:
                         # 视频过大或转码失败时至少把封面发出去，避免整条消息只剩链接。
                         cover = _download_cover(client, media, timeout, max_image_bytes, user_agent)
@@ -286,22 +296,122 @@ def _load_video(
     max_bytes: int,
     default_user_agent: str = "",
 ) -> bytes:
-    """按渠道上限加载视频；源文件超限时返回空字节，由调用方发送封面图。"""
+    """按渠道上限加载视频；源文件超限时用 ffmpeg 转码到可发送大小。"""
 
     limit = max(1, int(max_bytes))
     if limit <= PLUGIN_MAX_RESPONSE_BYTES:
         try:
             return _download(client, media, timeout, limit, default_user_agent)
         except PluginHttpResponseTooLarge:
-            return b""
+            return _transcode_video(media, limit, default_user_agent)
 
     total = _remote_total_bytes(client, media, timeout, default_user_agent)
     if total > limit:
-        return b""
+        return _transcode_video(media, limit, default_user_agent)
     try:
         return _download(client, media, timeout, limit, default_user_agent)
     except (_VideoTooLarge, PluginHttpResponseTooLarge):
+        return _transcode_video(media, limit, default_user_agent)
+
+
+def _transcode_video(media: LinkMedia, max_bytes: int, default_user_agent: str = "") -> bytes:
+    """把超限视频压成 480P H.264；失败返回空字节，由调用方降级为封面图。"""
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
         return b""
+    headers = dict(media.headers or {})
+    if default_user_agent:
+        headers.setdefault("User-Agent", default_user_agent)
+    header_text = "".join(f"{key}: {value}\r\n" for key, value in headers.items() if value)
+    duration = float(media.duration or 0) or _probe_duration(media, header_text)
+    if duration > 0:
+        # 目标约为上限的 75%，给容器开销留余量。
+        target_bps = max_bytes * 8 * 0.75 / duration
+        video_kbps = max(150, min(2000, int((target_bps - 64000) / 1000)))
+        rate_args = [
+            "-b:v",
+            f"{video_kbps}k",
+            "-maxrate",
+            f"{video_kbps}k",
+            "-bufsize",
+            f"{video_kbps * 2}k",
+        ]
+    else:
+        rate_args = ["-crf", "30", "-maxrate", "900k", "-bufsize", "1800k"]
+
+    with tempfile.TemporaryDirectory(prefix="link_parser_video_") as tmp_dir:
+        output = Path(tmp_dir) / "out.mp4"
+        command = [ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error"]
+        if header_text:
+            command += ["-headers", header_text]
+        command += [
+            "-i",
+            media.url,
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-sn",
+            "-vf",
+            "scale='min(854,iw)':-2",
+            "-r",
+            "30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-threads",
+            "2",
+            *rate_args,
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-movflags",
+            "+faststart",
+            str(output),
+        ]
+        try:
+            subprocess.run(
+                command,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return b""
+        try:
+            body = output.read_bytes()
+        except OSError:
+            return b""
+    return body if 0 < len(body) <= max_bytes else b""
+
+
+def _probe_duration(media: LinkMedia, header_text: str) -> float:
+    """用 ffprobe 读取远程视频时长；失败返回 0，改用固定码率转码。"""
+
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return 0.0
+    command = [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]
+    if header_text:
+        command += ["-headers", header_text]
+    command.append(media.url)
+    try:
+        completed = subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0.0
+    try:
+        return float(completed.stdout.decode("utf-8", "replace").strip() or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _remote_total_bytes(

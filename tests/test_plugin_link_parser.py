@@ -224,7 +224,7 @@ def test_build_replies_caps_video_for_gugatool(monkeypatch) -> None:
     config = {"send_text": False, "send_link_card": False, "max_video_size_mb": 100, "timeout_seconds": 10}
 
     build_replies(_FakeClient(), result, config, channel_type="wechat_gugatool")
-    assert downloads[-1] == 100 * 1024 * 1024
+    assert downloads[-1] == 14 * 1024 * 1024
 
     build_replies(_FakeClient(), result, config, channel_type="wechat_ipad")
     assert downloads[-1] == 40 * 1024 * 1024
@@ -388,10 +388,16 @@ def test_download_ranges_rejects_oversized_source() -> None:
         service._download_ranges(_BigClient(), "https://video.example/x.mp4", {}, 10, 10)
 
 
-def test_load_video_skips_oversized_source(monkeypatch) -> None:
+def test_load_video_transcodes_oversized_source(monkeypatch) -> None:
     from plugins.link_parser import service
 
     monkeypatch.setattr(service, "PLUGIN_MAX_RESPONSE_BYTES", 4)
+    calls: list[int] = []
+    monkeypatch.setattr(
+        service,
+        "_transcode_video",
+        lambda media, max_bytes, default_user_agent="": calls.append(max_bytes) or b"transcoded",
+    )
 
     class _RangeProbeClient:
         def request(self, method: str, url: str, **kwargs):
@@ -408,7 +414,8 @@ def test_load_video_skips_oversized_source(monkeypatch) -> None:
         headers={"Referer": "https://www.xiaoheihe.cn/"},
     )
 
-    assert service._load_video(_RangeProbeClient(), media, 10, 100) == b""
+    assert service._load_video(_RangeProbeClient(), media, 10, 100) == b"transcoded"
+    assert calls == [100]
 
 
 def test_build_replies_sends_cover_when_video_too_large(monkeypatch) -> None:
