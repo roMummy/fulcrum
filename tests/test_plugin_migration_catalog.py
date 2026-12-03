@@ -5,7 +5,7 @@ from pathlib import Path
 
 # 私有插件目录(只在内网部署里使用,不随公开仓库发布)不参与目录校验;必须在导入校验脚本之前设置。
 if not os.environ.get("FULCRUM_PRIVATE_PLUGINS"):
-    os.environ["FULCRUM_PRIVATE_PLUGINS"] = "beautyleg,video,video_man,fanhao_search,xiuren_image,sehuatang_push,e7_gvg,e7_hero,e7_rta,transfer_stats"
+    os.environ["FULCRUM_PRIVATE_PLUGINS"] = "beautyleg,video,video_man,fanhao_search,xiuren_image,sehuatang_push,e7_gvg,e7_hero,e7_panels,e7_rta,transfer_stats"
 
 from scripts.verify_plugin_migration import (
     PRIVATE_PLUGIN_CODES,
@@ -44,6 +44,7 @@ EXISTING_PLUGIN_CODES = {
 # 新插件会按计划逐个加入，因此目录集合只要求它们是允许出现的代码，不在基础提交里
 # 强迫 15 个插件一次性全部存在。最终完整性由交付阶段的迁移验证脚本负责。
 NEW_PLUGIN_CODES = {
+    "annual_report",
     "image_source_search",
     "moviepilot",
     "codex_quota_allocator",

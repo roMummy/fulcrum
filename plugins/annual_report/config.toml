@@ -1,0 +1,189 @@
+[plugin]
+code = "annual_report"
+display_name = "年终总结"
+plugin_type = "command"
+version = "1.0.0"
+author = "abot"
+description = "把群聊记录生成可翻页的年度/月度总结 HTML 报告，支持全群和个人两种视角。"
+default_enabled = false
+
+[capability]
+channel_types = ["wechat_ipad", "wechat_winauto", "telegram", "openclaw", "simulator", "workwechat", "wechat_webridge", "wechat_gugatool"]
+chat_types = ["group"]
+message_types = ["text"]
+priority = 115
+consume_policy = "continue"
+timeout_ms = 300000
+
+[matcher]
+commands = ["年终总结", "年度总结", "我的年终总结", "我的年度总结", "月度总结", "我的月度总结"]
+require_mention = false
+
+[secrets]
+fields = ["llm_api_key"]
+
+[runtime]
+use_platform_ai = true
+llm_api_base = ""
+llm_api_key = ""
+llm_model = ""
+llm_api_protocol = "chat_completions"
+llm_timeout_seconds = 90
+temperature = 0.7
+max_tokens = 4000
+bot_name = "小助手"
+workers = 4
+sample_limit_per_month = 400
+min_messages = 100
+max_messages_per_month = 20000
+cache_hours = 24
+ttl_days = 0
+send_cover_image = false
+year_override = 0
+
+[[config.fields]]
+key = "use_platform_ai"
+label = "使用平台 AI 配置"
+kind = "bool"
+default = true
+hint = "优先使用平台「AI 设置」里启用的供应商和模型；关闭后才使用下面的插件模型配置。"
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_base"
+label = "插件模型 API 地址"
+kind = "url"
+default = ""
+placeholder = "https://api.example.com/v1"
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_key"
+label = "插件模型 API Key"
+kind = "secret"
+group = "模型"
+
+[[config.fields]]
+key = "llm_model"
+label = "插件模型名称"
+kind = "text"
+default = ""
+placeholder = "gpt-4o-mini"
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_protocol"
+label = "插件模型 API 协议"
+kind = "select"
+options = [{ value = "chat_completions", label = "Chat Completions" }, { value = "responses", label = "Responses API" }]
+default = "chat_completions"
+group = "模型"
+
+[[config.fields]]
+key = "llm_timeout_seconds"
+label = "单次模型等待时间（秒）"
+kind = "number"
+default = 90
+min = 30
+max = 180
+group = "模型"
+
+[[config.fields]]
+key = "temperature"
+label = "生成温度"
+kind = "number"
+default = 0.7
+min = 0
+max = 2
+group = "模型"
+
+[[config.fields]]
+key = "max_tokens"
+label = "单次最大输出 Token"
+kind = "number"
+default = 4000
+min = 400
+max = 8000
+group = "模型"
+
+[[config.fields]]
+key = "bot_name"
+label = "报告署名"
+kind = "text"
+default = "小助手"
+placeholder = "小助手"
+group = "报告"
+
+[[config.fields]]
+key = "workers"
+label = "分段并发数"
+kind = "number"
+default = 4
+min = 1
+max = 8
+group = "报告"
+
+[[config.fields]]
+key = "sample_limit_per_month"
+label = "每月交给模型的最近发言条数"
+kind = "number"
+default = 400
+min = 0
+max = 5000
+hint = "0 表示不限制；统计数字始终基于全部消息，只影响模型阅读量。"
+group = "报告"
+
+[[config.fields]]
+key = "min_messages"
+label = "最少生成消息数"
+kind = "number"
+default = 100
+min = 10
+max = 5000
+group = "报告"
+
+[[config.fields]]
+key = "max_messages_per_month"
+label = "每月最多读取消息数"
+kind = "number"
+default = 20000
+min = 1000
+max = 20000
+group = "报告"
+
+[[config.fields]]
+key = "cache_hours"
+label = "相同报告缓存小时数"
+kind = "number"
+default = 24
+min = 0
+max = 168
+group = "报告"
+
+[[config.fields]]
+key = "ttl_days"
+label = "报告有效期（天）"
+kind = "number"
+default = 0
+min = 0
+max = 365
+hint = "只影响页脚提示，0 表示不显示。"
+group = "报告"
+
+[[config.fields]]
+key = "send_cover_image"
+label = "附带封面图"
+kind = "bool"
+default = false
+hint = "需要截图服务可用；失败时仍发送报告链接。"
+group = "报告"
+
+[[config.fields]]
+key = "year_override"
+label = "固定报告年份"
+kind = "number"
+default = 0
+min = 0
+max = 2100
+hint = "0 表示自动：当前年份，1-2 月自动取上一年。"
+group = "报告"

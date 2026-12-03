@@ -28,6 +28,7 @@ PRIVATE_PLUGIN_CODES = {item.strip() for item in os.environ.get("FULCRUM_PRIVATE
 # 不允许因为某个插件暂时未配置第三方凭证就把目录从正式交付范围中排除。
 TARGET_PLUGIN_CODES = {
     "ai_auto_response",
+    "annual_report",
     "codex_quota_allocator",
     "daily_news",
     "daily_ranking",

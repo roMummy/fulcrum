@@ -144,6 +144,8 @@ PUBLIC_MACHINE_PREFIXES = (
     "/api/wechat-webridge",
     "/api/guga-agent",
     "/outbound-files/",
+    # 年终总结报告使用不可猜测的分享编号公开访问；响应带 CSP sandbox，不能读取登录态。
+    "/annual-reports/",
     "/inbound-files/",
     "/webhooks/",
     "/static/",

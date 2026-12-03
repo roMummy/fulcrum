@@ -101,6 +101,41 @@ async def outbound_file_download(channel_id: int, share_id: str, file_name: str)
     return FileResponse(path=target_path, filename=target_path.name)
 
 
+@router.get("/annual-reports/{channel_id}/{share_id}/{file_name}")
+async def annual_report_inline(channel_id: int, share_id: str, file_name: str):
+    """内联打开插件生成的单文件 HTML 报告。
+
+    HTML 会被微信内置浏览器直接渲染，因此必须限制为只读沙箱：即使某份报告
+    带有脚本，也只能在独立的不透明源里运行，无法读取 Fulcrum 的登录态。
+    """
+
+    with SessionLocal() as db:
+        channel = db.get(Channel, channel_id)
+        if channel is None:
+            raise HTTPException(status_code=404, detail="file not found")
+        tenant_id = int(channel.tenant_id)
+    target_path = resolve_tenant_share_file(
+        root=OUTBOUND_FILE_ROOT,
+        tenant_id=tenant_id,
+        namespace="outbound_files",
+        channel_id=channel_id,
+        share_id=share_id,
+        file_name=file_name,
+    )
+    if target_path is None or target_path.suffix.lower() not in {".html", ".htm"}:
+        raise HTTPException(status_code=404, detail="file not found")
+    return FileResponse(
+        path=target_path,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Disposition": "inline",
+            "Content-Security-Policy": "sandbox allow-scripts",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 @router.post("/channels/{channel_id}/outbound/upload-and-send")
 async def outbound_upload_and_send_action(
     channel_id: int,
