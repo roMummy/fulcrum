@@ -106,7 +106,12 @@ def execute_action(request: PluginExecutionRequest) -> PluginExecutionResult:
             result = spec.parse_context(runtime_context, config, client)
         else:
             result = parse_url(url, config, client)
-        replies = build_replies(client, result, config)
+        replies = build_replies(
+            client,
+            result,
+            config,
+            channel_type=str(getattr(request.context, "channel_type", "") or ""),
+        )
     except (LinkParseError, PluginHttpError, PluginReplyError, ValueError) as exc:
         logger.warning(
             "链接解析失败",

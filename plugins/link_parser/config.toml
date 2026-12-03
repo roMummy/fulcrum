@@ -31,6 +31,7 @@ fields = [
 
 [runtime]
 enable_bilibili = true
+bilibili_quality = 32
 enable_xhs = true
 enable_kuaishou = true
 enable_wechat_channel = true
@@ -178,6 +179,15 @@ label = "Instagram"
 kind = "bool"
 default = true
 group = "平台开关"
+
+[[config.fields]]
+key = "bilibili_quality"
+label = "B站视频清晰度"
+kind = "select"
+default = "32"
+options = ["16", "32", "64", "80"]
+group = "B站"
+hint = "数值越大越清晰、文件越大；咕嘎渠道建议 32（480P）。"
 
 [[config.fields]]
 key = "bilibili_cookies"

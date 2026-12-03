@@ -27,6 +27,8 @@ DEFAULT_USER_AGENT = (
 DEFAULT_MAX_IMAGE_MB = 8
 DEFAULT_MAX_VIDEO_MB = 30
 MAX_VIDEO_BASE64_MB = 40
+# 咕嘎渠道走手机端轮询命令，base64 超过 20MB 会被拒收并卡住后续命令。
+GUGATOOL_MAX_VIDEO_MB = 14
 MAX_IMAGES = 9
 MAX_TEXT_CHARS = 1500
 
@@ -158,6 +160,7 @@ def build_replies(
     client: PluginHttpClient,
     result: LinkParseResult,
     config: Mapping[str, Any],
+    channel_type: str = "",
 ) -> list[dict[str, Any]]:
     """把统一结果转换成 Fulcrum 回复；失败媒体会降级为卡片。"""
 
@@ -199,6 +202,8 @@ def build_replies(
         _bounded_int(config.get("max_video_size_mb"), DEFAULT_MAX_VIDEO_MB, 1, 100),
         MAX_VIDEO_BASE64_MB,
     )
+    if str(channel_type or "").strip().lower() == "wechat_gugatool":
+        max_video_mb = min(max_video_mb, GUGATOOL_MAX_VIDEO_MB)
     force_download_video = _as_bool(config.get("force_download_video"), default=False)
 
     seen: set[tuple[str, str]] = set()

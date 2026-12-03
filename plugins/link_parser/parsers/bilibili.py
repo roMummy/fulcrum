@@ -103,6 +103,7 @@ def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> Lin
             raise LinkParseError("B站短链展开失败") from exc
 
     headers = _ensure_buvid(client, headers, timeout)
+    quality = _quality(context.get("config", {}).get("bilibili_quality"))
 
     if match := READ_RE.search(target):
         return _parse_article(match.group(1), url, headers, timeout, client)
@@ -112,10 +113,18 @@ def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> Lin
     bvid_match = BVID_RE.search(target)
     avid_match = AVID_RE.search(target)
     if bvid_match:
-        return _parse_video(bvid=bvid_match.group(1), avid=None, url=url, headers=headers, timeout=timeout, client=client)
+        return _parse_video(bvid=bvid_match.group(1), avid=None, url=url, headers=headers, timeout=timeout, client=client, quality=quality)
     if avid_match:
-        return _parse_video(bvid=None, avid=avid_match.group(1), url=url, headers=headers, timeout=timeout, client=client)
+        return _parse_video(bvid=None, avid=avid_match.group(1), url=url, headers=headers, timeout=timeout, client=client, quality=quality)
     raise LinkParseError("B站链接缺少视频编号")
+
+
+def _quality(value: Any) -> int:
+    try:
+        quality = int(value)
+    except (TypeError, ValueError):
+        quality = 32
+    return quality if quality in {16, 32, 64, 80} else 32
 
 
 def _parse_video(
@@ -126,6 +135,7 @@ def _parse_video(
     headers: Mapping[str, str],
     timeout: float,
     client: PluginHttpClient,
+    quality: int,
 ) -> LinkParseResult:
     query = f"bvid={bvid}" if bvid else f"aid={avid}"
     try:
@@ -156,7 +166,7 @@ def _parse_video(
     timestamp = data.get("pubdate")
     media: list[LinkMedia] = []
     if cid:
-        video_url = _play_url(str(data.get("bvid") or bvid or ""), str(cid), headers, timeout, client)
+        video_url = _play_url(str(data.get("bvid") or bvid or ""), str(cid), headers, timeout, client, quality)
         if video_url:
             media_headers = {"Referer": "https://www.bilibili.com/"}
             if headers.get("Cookie"):
@@ -271,13 +281,14 @@ def _play_url(
     headers: Mapping[str, str],
     timeout: float,
     client: PluginHttpClient,
+    quality: int,
 ) -> str:
     if not bvid:
         return ""
     try:
         payload = client.get_json(
             "https://api.bilibili.com/x/player/playurl"
-            f"?bvid={bvid}&cid={cid}&qn=64&fnval=0&fnver=0&fourk=0",
+            f"?bvid={bvid}&cid={cid}&qn={quality}&fnval=0&fnver=0&fourk=0",
             headers=dict(headers),
             total_timeout_seconds=timeout,
             max_response_bytes=4 * 1024 * 1024,

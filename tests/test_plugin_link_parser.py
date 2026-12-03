@@ -35,8 +35,10 @@ class _FakeClient:
         self.json_payloads = json_payloads or {}
         self.responses = responses or {}
         self.requests: list[str] = []
+        self.request_calls: list[tuple[str, dict]] = []
 
     def get_json(self, url: str, **kwargs):
+        self.requests.append(url)
         if "finger/spi" in url:
             return {"code": 0, "data": {"b_3": "buvid3-test", "b_4": "buvid4-test"}}
         for marker, payload in self.json_payloads.items():
@@ -46,6 +48,7 @@ class _FakeClient:
 
     def request(self, method: str, url: str, **kwargs):
         self.requests.append(url)
+        self.request_calls.append((url, kwargs))
         for marker, response in self.responses.items():
             if marker in url:
                 return response
@@ -163,6 +166,50 @@ def test_bilibili_parser_extracts_video_and_cover() -> None:
     assert result.media[0].kind == "video"
     assert result.media[0].url == "https://video.example/bili.mp4"
     assert result.media[0].headers.get("Referer") == "https://www.bilibili.com/"
+    assert any("qn=32" in url for url in client.requests)
+
+
+def test_bilibili_quality_override() -> None:
+    client = _FakeClient(
+        json_payloads={
+            "web-interface/view": {
+                "code": 0,
+                "data": {
+                    "bvid": "BV1GJ411x7h7",
+                    "title": "视频标题",
+                    "pages": [{"cid": 123, "part": "第一P", "duration": 10}],
+                },
+            },
+            "player/playurl": {"code": 0, "data": {"durl": [{"url": "https://video.example/bili.mp4"}]}},
+        }
+    )
+
+    bilibili.parse(
+        "https://www.bilibili.com/video/BV1GJ411x7h7",
+        {"headers": {"User-Agent": "test"}, "config": {"timeout_seconds": 10, "bilibili_quality": "64"}},
+        client,
+    )
+
+    assert any("qn=64" in url for url in client.requests)
+
+
+def test_build_replies_caps_video_for_gugatool() -> None:
+    result = LinkParseResult(
+        platform="bilibili",
+        display_name="B站",
+        title="标题",
+        url="https://www.bilibili.com/video/BV1GJ411x7h7",
+        media=(LinkMedia(kind="video", url="https://video.example/bili.mp4", headers={"Referer": "https://www.bilibili.com/"}),),
+    )
+    config = {"send_text": False, "send_link_card": False, "max_video_size_mb": 30, "timeout_seconds": 10}
+
+    client = _FakeClient()
+    build_replies(client, result, config, channel_type="wechat_gugatool")
+    assert client.request_calls[0][1]["max_response_bytes"] == 14 * 1024 * 1024
+
+    client = _FakeClient()
+    build_replies(client, result, config, channel_type="wechat_ipad")
+    assert client.request_calls[0][1]["max_response_bytes"] == 30 * 1024 * 1024
 
 
 def test_build_replies_text_card_image_and_video() -> None:
