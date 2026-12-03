@@ -13,6 +13,11 @@ services:
       - "127.0.0.1:${KITESURF_PORT:-8787}:8787"
     networks:
       - screenshots
+    volumes:
+      # 上游 CJK 子集缺 Hangul，战报里的韩文团名会变方框；用补齐韩文的
+      # 同版本 Noto Sans CJK SC 覆盖镜像内字体，容器重建后仍然生效。
+      - ./fonts/NotoSansCJKsc-Regular.woff2:/opt/kitesurf/packages/engine/public/fonts/NotoSansCJKsc-Regular.woff2:ro
+      - ./fonts/NotoSansCJKsc-Regular.shaping.otf:/opt/kitesurf/packages/engine/public/fonts/NotoSansCJKsc-Regular.shaping.otf:ro
     # 单进程应用默认最多两张并发；多应用进程时按总量调整引擎资源。
     cpus: "2.0"
     mem_limit: 4g
