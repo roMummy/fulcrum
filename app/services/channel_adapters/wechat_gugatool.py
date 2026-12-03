@@ -683,9 +683,9 @@ class WechatGugatoolAdapter(BaseChannelAdapter):
 
         quote_payload = parse_quote_payload(raw_content) if kind != "revoke" else None
         if quote_payload:
-            # 引用消息(微信 appmsg type=57)按文本入库:正文只留回复内容,
-            # 被引用的人/原文放进 details.quote_payload,消息中心和 AI 插件都读这一份。
-            message_type = "text"
+            # 引用消息与其他微信渠道保持一致按 quote 入库:正文只留回复内容,
+            # 被引用的人/原文放进 details.quote_payload,消息中心、插件和跨群转发共用。
+            message_type = "quote"
             content = str(quote_payload.get("title") or "").strip() or "[引用消息]"
 
         details: dict[str, Any] = {

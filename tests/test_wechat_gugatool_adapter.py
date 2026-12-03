@@ -716,8 +716,8 @@ def test_mention_list_becomes_comma_separated_at_targets(monkeypatch) -> None:
     assert captured["params"]["at"] == "wxid_a,wxid_b"
 
 
-def test_quote_message_becomes_text_with_quote_payload() -> None:
-    """手机上引用一条消息再发言:正文按文本入库,被引用的人和原文放进 quote_payload。"""
+def test_quote_message_becomes_quote_with_quote_payload() -> None:
+    """手机上引用一条消息再发言:按 quote 入库,被引用的人和原文放进 quote_payload。"""
 
     quote_xml = (
         '<msg><appmsg><title>这个怎么处理</title><type>57</type>'
@@ -739,7 +739,7 @@ def test_quote_message_becomes_text_with_quote_payload() -> None:
 
     normalized = WechatGugatoolAdapter().normalize_inbound_payload(_channel(), item)
 
-    assert normalized["message"]["message_type"] == "text"
+    assert normalized["message"]["message_type"] == "quote"
     assert normalized["message"]["content"] == "这个怎么处理"
     assert normalized["details"]["quote_payload"] == {
         "title": "这个怎么处理",
@@ -770,7 +770,7 @@ def test_quote_message_survives_one_extra_escape() -> None:
 
     normalized = WechatGugatoolAdapter().normalize_inbound_payload(_channel(), item)
 
-    assert normalized["message"]["message_type"] == "text"
+    assert normalized["message"]["message_type"] == "quote"
     assert normalized["message"]["content"] == "收到"
     assert normalized["details"]["quote_payload"]["ref_content"] == "原文"
 

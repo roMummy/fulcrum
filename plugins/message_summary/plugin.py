@@ -168,6 +168,7 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
             start_at=period.start_at,
             end_at=period.end_at,
             limit=config.max_messages,
+            include_quotes=True,
         )
     except PluginMessageAccessError:
         return _business_error("当前群聊无法读取消息记录，请检查机器人和群聊绑定。", provider_status="access_denied")
