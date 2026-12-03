@@ -135,23 +135,6 @@ def _fetch_link_tree(
 ) -> Mapping[str, Any]:
     """网页版接口需要 hkey 和 _rnd 签名，缺少任意一个都会返回“非法请求”。"""
 
-    params = _signed_params(TREE_PATH)
-    params.update(
-        {
-            "os_type": "web",
-            "app": "heybox",
-            "client_type": "web",
-            "web_version": "2.5",
-            "x_client_type": "web",
-            "x_app": "heybox_website",
-            "heybox_id": "",
-            "x_os_type": "Windows",
-            "device_info": "Chrome",
-            "device_id": "",
-            "link_id": link_id,
-            "owner_only": "1",
-        }
-    )
     request_headers = dict(headers)
     request_headers.update(
         {
@@ -159,23 +142,52 @@ def _fetch_link_tree(
             "Origin": "https://www.xiaoheihe.cn",
         }
     )
-    response = client.request(
-        "GET",
-        f"{TREE_URL}?{urlencode(params)}",
-        headers=request_headers,
-        total_timeout_seconds=timeout,
-        max_response_bytes=4 * 1024 * 1024,
-        max_redirects=3,
-    )
-    if response.status_code >= 400:
-        return {}
-    try:
-        payload = response.json()
-    except (TypeError, ValueError):
-        return {}
-    result = payload.get("result") if isinstance(payload, Mapping) else None
-    link = result.get("link") if isinstance(result, Mapping) else None
-    return link if isinstance(link, Mapping) else {}
+    # 风控是概率触发的，换一组签名重试通常就能拿到数据。
+    for attempt in range(3):
+        params = _signed_params(TREE_PATH)
+        params.update(
+            {
+                "os_type": "web",
+                "app": "heybox",
+                "client_type": "web",
+                "web_version": "2.5",
+                "x_client_type": "web",
+                "x_app": "heybox_website",
+                "heybox_id": "",
+                "x_os_type": "Windows",
+                "device_info": "Chrome",
+                "device_id": "",
+                "link_id": link_id,
+                "owner_only": "1",
+            }
+        )
+        try:
+            response = client.request(
+                "GET",
+                f"{TREE_URL}?{urlencode(params)}",
+                headers=request_headers,
+                total_timeout_seconds=timeout,
+                max_response_bytes=4 * 1024 * 1024,
+                max_redirects=3,
+            )
+        except PluginHttpError:
+            if attempt == 2:
+                return {}
+            time.sleep(0.6)
+            continue
+        if response.status_code >= 400:
+            return {}
+        try:
+            payload = response.json()
+        except (TypeError, ValueError):
+            return {}
+        result = payload.get("result") if isinstance(payload, Mapping) else None
+        link = result.get("link") if isinstance(result, Mapping) else None
+        if isinstance(link, Mapping) and link:
+            return link
+        if attempt < 2:
+            time.sleep(0.6)
+    return {}
 
 
 def _signed_params(path: str) -> dict[str, Any]:

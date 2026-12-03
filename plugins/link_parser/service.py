@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -45,7 +46,7 @@ PLUGIN_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 VIDEO_RANGE_CHUNK_BYTES = 8 * 1024 * 1024
 # 转码前先把源文件拉到本地；超过体积或时间预算就放弃，避免拖垮插件执行。
 MAX_TRANSCODE_SOURCE_BYTES = 600 * 1024 * 1024
-TRANSCODE_DOWNLOAD_SECONDS = 100
+TRANSCODE_DOWNLOAD_SECONDS = 150
 MAX_IMAGES = 9
 MAX_TEXT_CHARS = 1500
 
@@ -417,8 +418,60 @@ def _download_to_file(
     if total > max_bytes:
         return 0
     deadline = time.monotonic() + TRANSCODE_DOWNLOAD_SECONDS
-    written = 0
     chunk_bytes = VIDEO_RANGE_CHUNK_BYTES
+    if total <= 0:
+        return _download_to_file_sequential(client, media, path, headers, max_bytes, deadline, chunk_bytes)
+
+    ranges = [(start, min(start + chunk_bytes, total) - 1) for start in range(0, total, chunk_bytes)]
+
+    def fetch(item: tuple[int, int]) -> int:
+        start, end = item
+        if time.monotonic() > deadline:
+            return 0
+        try:
+            response = client.request(
+                "GET",
+                media.url,
+                headers={**headers, "Range": f"bytes={start}-{end}"},
+                total_timeout_seconds=45,
+                max_response_bytes=end - start + 2,
+                max_redirects=3,
+            )
+        except PluginHttpError:
+            return 0
+        if response.status_code != 206 or not response.body:
+            return 0
+        try:
+            with path.open("r+b") as handle:
+                handle.seek(start)
+                handle.write(response.body)
+        except OSError:
+            return 0
+        return len(response.body)
+
+    try:
+        path.write_bytes(b"")
+        with path.open("r+b") as handle:
+            handle.truncate(total)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            sizes = list(pool.map(fetch, ranges))
+    except OSError:
+        return 0
+    if not sizes or any(size <= 0 for size in sizes):
+        return 0
+    return sum(sizes)
+
+
+def _download_to_file_sequential(
+    client: PluginHttpClient,
+    media: LinkMedia,
+    path: Path,
+    headers: Mapping[str, str],
+    max_bytes: int,
+    deadline: float,
+    chunk_bytes: int,
+) -> int:
+    written = 0
     try:
         with path.open("wb") as handle:
             while written < max_bytes:
