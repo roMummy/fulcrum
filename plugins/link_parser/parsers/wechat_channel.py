@@ -33,13 +33,6 @@ OBJECT_NONCE_LOOSE_RE = re.compile(
     r"objectNonceId[^A-Za-z0-9_\-]*([A-Za-z0-9_\-\.]{10,})",
     flags=re.IGNORECASE,
 )
-FINDER_FEED_XML_RE = re.compile(r"<finderFeed>(.*?)</finderFeed>", flags=re.S | re.I)
-FINDER_MEDIA_URL_XML_RE = re.compile(r"<url>\s*(.*?)\s*</url>", flags=re.S | re.I)
-FINDER_COVER_URL_XML_RE = re.compile(r"<coverUrl>\s*(.*?)\s*</coverUrl>", flags=re.S | re.I)
-FINDER_THUMB_URL_XML_RE = re.compile(r"<thumbUrl>\s*(.*?)\s*</thumbUrl>", flags=re.S | re.I)
-FINDER_DESC_XML_RE = re.compile(r"<desc>\s*(.*?)\s*</desc>", flags=re.S | re.I)
-FINDER_NICKNAME_XML_RE = re.compile(r"<nickname>\s*(.*?)\s*</nickname>", flags=re.S | re.I)
-FINDER_DURATION_XML_RE = re.compile(r"<videoPlayDuration>\s*([\d.]+)\s*</videoPlayDuration>", flags=re.I)
 
 
 def extract_sph_url(content: str) -> str:
@@ -74,53 +67,6 @@ def extract_finder_ids(details: Mapping[str, Any] | None, content: str = "") -> 
                 or _first_match(OBJECT_NONCE_LOOSE_RE, raw)
             )
     return object_id, object_nonce_id
-
-
-def extract_finder_media(details: Mapping[str, Any] | None, content: str = "") -> dict[str, Any]:
-    """视频号卡片自带 finderFeed 直链，优先直接发送，避免依赖外部解析接口。"""
-
-    payload = details if isinstance(details, Mapping) else {}
-    appmsg = payload.get("appmsg") if isinstance(payload.get("appmsg"), Mapping) else {}
-    feed = appmsg.get("video_channel") if isinstance(appmsg.get("video_channel"), Mapping) else {}
-    raw = html.unescape(str(payload.get("content_xml") or content or ""))
-    match = FINDER_FEED_XML_RE.search(raw)
-    if match is None:
-        return {}
-    xml = match.group(1)
-
-    video_url = _xml_value(FINDER_MEDIA_URL_XML_RE, xml)
-    if not video_url:
-        return {}
-    cover_url = _xml_value(FINDER_COVER_URL_XML_RE, xml) or _xml_value(FINDER_THUMB_URL_XML_RE, xml)
-    title = str(feed.get("description") or feed.get("nickname") or "").strip()
-    author = str(feed.get("nickname") or "").strip()
-    if not title:
-        title = _xml_value(FINDER_DESC_XML_RE, xml)
-    if not author:
-        author = _xml_value(FINDER_NICKNAME_XML_RE, xml)
-    try:
-        duration = float(_first_match(FINDER_DURATION_XML_RE, xml) or 0)
-    except (TypeError, ValueError):
-        duration = 0.0
-    return {
-        "video_url": video_url,
-        "cover_url": cover_url,
-        "title": title[:200],
-        "author": author[:100],
-        "duration": duration,
-    }
-
-
-def _xml_value(pattern: re.Pattern[str], text: str) -> str:
-    match = pattern.search(text or "")
-    if not match:
-        return ""
-    value = match.group(1).strip()
-    if value.startswith("<![CDATA["):
-        value = value[len("<![CDATA[") :]
-    if value.endswith("]]>"):
-        value = value[:-3]
-    return html.unescape(value.strip())
 
 
 def extract_share_url(payload: Mapping[str, Any] | None) -> str:
@@ -301,34 +247,6 @@ def parse_context(context: Any, config: Mapping[str, Any], client: PluginHttpCli
     content = str(_ctx_get(context, "content", "") or "")
     normalized = _ctx_get(context, "normalized_event", {}) or {}
     details = normalized.get("details") if isinstance(normalized, Mapping) else {}
-    direct = extract_finder_media(details, content)
-    if direct:
-        object_id, object_nonce_id = extract_finder_ids(details, content)
-        card_url = (
-            f"https://channels.weixin.qq.com/web/pages/feed?oid={object_id}&nid={object_nonce_id}"
-            if object_id and object_nonce_id
-            else ""
-        )
-        return LinkParseResult(
-            platform="wechat_channel",
-            display_name="微信视频号",
-            title=str(direct.get("title") or ""),
-            text=str(direct.get("title") or ""),
-            author=str(direct.get("author") or ""),
-            url=card_url or str(direct["video_url"]),
-            media=(
-                LinkMedia(
-                    kind="video",
-                    url=str(direct["video_url"]),
-                    cover_url=str(direct.get("cover_url") or ""),
-                    duration=float(direct.get("duration") or 0.0),
-                    title=str(direct.get("title") or ""),
-                    # 非空 headers 让 service 在服务端下载，咕嘎可发送到 100MB。
-                    headers={"Referer": "https://channels.weixin.qq.com/"},
-                ),
-            ),
-        )
-
     share_url = extract_sph_url(content)
 
     if not share_url:
@@ -363,13 +281,15 @@ def parse_context(context: Any, config: Mapping[str, Any], client: PluginHttpCli
         title=str(media.get("title") or ""),
         text=str(media.get("title") or ""),
         author=str(media.get("author") or ""),
-        url=video_url,
+        url=share_url,
         media=(
             LinkMedia(
                 kind="video",
                 url=video_url,
                 cover_url=str(media.get("cover_url") or ""),
                 title=str(media.get("title") or ""),
+                # 非空 headers 让 service 在服务端下载，咕嘎渠道可发送到 100MB。
+                headers={"Referer": "https://channels.weixin.qq.com/"},
             ),
         ),
     )
@@ -402,6 +322,11 @@ def _first_text(source: Mapping[str, Any] | None, keys: tuple[str, ...]) -> str:
         value = source.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
+        if isinstance(value, Mapping):
+            # 部分解析接口把作者返回成 {"name": "...", "avatar": "..."}。
+            nested = value.get("name") or value.get("nickname")
+            if isinstance(nested, str) and nested.strip():
+                return nested.strip()
         if isinstance(value, (list, tuple)):
             for item in value:
                 if isinstance(item, str) and item.strip():
