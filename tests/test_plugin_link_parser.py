@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from plugins.link_parser import plugin as link_plugin
 from plugins.link_parser.models import LinkMedia, LinkParseResult
-from plugins.link_parser.parsers import bilibili, kuaishou, wechat_channel, xhs
+from plugins.link_parser.parsers import bilibili, kuaishou, wechat_channel, xhs, xiaoheihe
 from plugins.link_parser.service import (
     build_replies,
     enabled_platforms,
@@ -290,6 +290,77 @@ def test_build_replies_text_card_image_and_video() -> None:
     )
 
     assert [reply["type"] for reply in replies] == ["text", "link", "image", "video"]
+
+
+def test_xiaoheihe_api_parses_video() -> None:
+    payload = {
+        "status": "ok",
+        "result": {
+            "link": {
+                "title": "Gta6的尽头还会是空气墙吗？",
+                "description": "大家有探索过其他地方出发的路线吗",
+                "text": "大家有探索过其他地方出发的路线吗",
+                "has_video": 1,
+                "video_url": "https://video.example/x.mp4",
+                "video_thumb": "https://img.example/cover.webp",
+                "user": {"username": "JiangYun", "avatar": "https://img.example/a.webp"},
+            }
+        },
+    }
+    client = _FakeClient(
+        responses={"api.xiaoheihe.cn/bbs/app/link/tree": _FakeResponse(body=json.dumps(payload).encode())}
+    )
+
+    result = xiaoheihe.parse(
+        "https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?link_id=362972e9596f&h_camp=link",
+        {"headers": {"User-Agent": "test"}, "config": {"timeout_seconds": 10}},
+        client,
+    )
+
+    assert result.title == "Gta6的尽头还会是空气墙吗？"
+    assert result.author == "JiangYun"
+    assert result.media[0].kind == "video"
+    assert result.media[0].url == "https://video.example/x.mp4"
+    assert result.media[0].cover_url == "https://img.example/cover.webp"
+    assert result.media[0].headers.get("Referer") == "https://www.xiaoheihe.cn/"
+
+
+def test_xiaoheihe_api_parses_body_images() -> None:
+    text = json.dumps(
+        [
+            {"type": "img", "url": "https://img.example/1.jpg"},
+            {"type": "text", "text": '<p>正文</p><img src="https://img.example/2.jpg">'},
+        ]
+    )
+    payload = {
+        "status": "ok",
+        "result": {"link": {"title": "图文标题", "text": text, "user": {"username": "作者"}}},
+    }
+    client = _FakeClient(
+        responses={"api.xiaoheihe.cn/bbs/app/link/tree": _FakeResponse(body=json.dumps(payload).encode())}
+    )
+
+    result = xiaoheihe.parse(
+        "https://www.xiaoheihe.cn/app/bbs/link/abc123",
+        {"headers": {"User-Agent": "test"}, "config": {"timeout_seconds": 10}},
+        client,
+    )
+
+    assert [media.kind for media in result.media] == ["image", "image"]
+    assert [media.url for media in result.media] == [
+        "https://img.example/1.jpg",
+        "https://img.example/2.jpg",
+    ]
+    assert result.text == "正文"
+
+
+def test_xiaoheihe_signature_contains_rnd16() -> None:
+    params = xiaoheihe._signed_params("/bbs/app/link/tree")
+
+    assert params["_rnd"].startswith("16:")
+    assert len(params["hkey"]) == 7
+    assert isinstance(params["_time"], int)
+    assert len(params["nonce"]) == 32
 
 
 def test_enabled_platforms_uses_switches_and_legacy_list() -> None:

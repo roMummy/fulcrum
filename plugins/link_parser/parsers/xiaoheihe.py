@@ -2,17 +2,30 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html as html_lib
 import json
+import os
+import random
 import re
+import time
 from typing import Any, Mapping
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.services.plugin_runtime.http_client import PluginHttpClient, PluginHttpError
 from plugins.link_parser.models import LinkMedia, LinkParseResult
 from plugins.link_parser.service import LinkParseError, ParserSpec, register_parser
 
 XHH_REFERER = "https://www.xiaoheihe.cn/"
+TREE_PATH = "/bbs/app/link/tree"
+TREE_URL = f"https://api.xiaoheihe.cn{TREE_PATH}"
+# 网页端请求签名：hkey 用字符表混淆，_rnd 用 AES-GCM 包装时间、随机数和路径。
+SIGN_CHAR_TABLE = "AB45STUVWZEFGJ6CH01D237IXYPQRKLMN89"
+RND16_KEY = base64.b64decode("HFFSTsqmvG3uGxPNXDQW+1VARfqgG4nT6LS1PX7F8NQ=")
+RND16_AAD = b"heybox-rnd:v16"
 BBS_PATH_RE = re.compile(r"/bbs/link/([0-9A-Za-z]+)", re.I)
 GAME_PATH_RE = re.compile(r"/app/topic/game/([a-zA-Z]+)/([0-9A-Za-z]+)", re.I)
 NUXT_RE = re.compile(
@@ -35,6 +48,14 @@ def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> Lin
     timeout = float(context.get("config", {}).get("timeout_seconds") or 20)
 
     kind, ident, source_url = _classify(url)
+    if kind == "bbs":
+        try:
+            node = _fetch_link_tree(client, ident, headers, timeout)
+            if node:
+                return _bbs_result(node, {}, source_url)
+        except (PluginHttpError, LinkParseError, ValueError, TypeError):
+            pass
+
     page = ""
     try:
         response = client.request(
@@ -90,6 +111,134 @@ def _classify(url: str) -> tuple[str, str, str]:
     raise LinkParseError("小黑盒链接格式不支持")
 
 
+def _fetch_link_tree(
+    client: PluginHttpClient,
+    link_id: str,
+    headers: Mapping[str, str],
+    timeout: float,
+) -> Mapping[str, Any]:
+    """网页版接口需要 hkey 和 _rnd 签名，缺少任意一个都会返回“非法请求”。"""
+
+    params = _signed_params(TREE_PATH)
+    params.update(
+        {
+            "os_type": "web",
+            "app": "heybox",
+            "client_type": "web",
+            "web_version": "2.5",
+            "x_client_type": "web",
+            "x_app": "heybox_website",
+            "heybox_id": "",
+            "x_os_type": "Windows",
+            "device_info": "Chrome",
+            "device_id": "",
+            "link_id": link_id,
+            "owner_only": "1",
+        }
+    )
+    request_headers = dict(headers)
+    request_headers.update(
+        {
+            "Accept": "application/json, text/plain, */*",
+            "Origin": "https://www.xiaoheihe.cn",
+        }
+    )
+    response = client.request(
+        "GET",
+        f"{TREE_URL}?{urlencode(params)}",
+        headers=request_headers,
+        total_timeout_seconds=timeout,
+        max_response_bytes=4 * 1024 * 1024,
+        max_redirects=3,
+    )
+    if response.status_code >= 400:
+        return {}
+    try:
+        payload = response.json()
+    except (TypeError, ValueError):
+        return {}
+    result = payload.get("result") if isinstance(payload, Mapping) else None
+    link = result.get("link") if isinstance(result, Mapping) else None
+    return link if isinstance(link, Mapping) else {}
+
+
+def _signed_params(path: str) -> dict[str, Any]:
+    now = int(time.time())
+    nonce = hashlib.md5(f"{now}{random.random()}".encode()).hexdigest().upper()
+    normalized = "/" + "/".join(part for part in path.split("/") if part) + "/"
+    interleaved = _interleave([_av(str(now + 1), -2), _sv(normalized), _sv(nonce)])[:20]
+    digest = hashlib.md5(interleaved.encode()).hexdigest()
+    hkey = _av(digest[:5], -4) + str(sum(_mix_columns([ord(ch) for ch in digest[-6:]])) % 100).zfill(2)
+    return {
+        "version": "999.0.4",
+        "hkey": hkey,
+        "_time": now,
+        "nonce": nonce,
+        "_rnd": "16:" + _rnd16(now, nonce, normalized),
+    }
+
+
+def _rnd16(timestamp: int, nonce: str, pathname: str) -> str:
+    iv = os.urandom(12)
+    plaintext = json.dumps([str(timestamp), nonce, pathname], separators=(",", ":")).encode("utf-8")
+    ciphertext = AESGCM(RND16_KEY).encrypt(iv, plaintext, RND16_AAD)
+    return base64.urlsafe_b64encode(iv + ciphertext).decode("ascii").rstrip("=")
+
+
+def _xtime(value: int) -> int:
+    return ((value << 1) ^ 27) & 0xFF if value & 128 else value << 1
+
+
+def _mul3(value: int) -> int:
+    return _xtime(value) ^ value
+
+
+def _mul6(value: int) -> int:
+    return _mul3(_xtime(value))
+
+
+def _mul12(value: int) -> int:
+    return _mul6(_mul3(_xtime(value)))
+
+
+def _mul14(value: int) -> int:
+    return _mul12(value) ^ _mul6(value) ^ _mul3(value)
+
+
+def _mix_columns(values: list[int]) -> list[int]:
+    columns = list(values)
+    while len(columns) < 4:
+        columns.append(0)
+    mixed = [
+        _mul14(columns[0]) ^ _mul12(columns[1]) ^ _mul6(columns[2]) ^ _mul3(columns[3]),
+        _mul3(columns[0]) ^ _mul14(columns[1]) ^ _mul12(columns[2]) ^ _mul6(columns[3]),
+        _mul6(columns[0]) ^ _mul3(columns[1]) ^ _mul14(columns[2]) ^ _mul12(columns[3]),
+        _mul12(columns[0]) ^ _mul6(columns[1]) ^ _mul3(columns[2]) ^ _mul14(columns[3]),
+    ]
+    if len(columns) > 4:
+        mixed.extend(columns[4:])
+    return mixed
+
+
+def _av(text: str, cut: int) -> str:
+    table = SIGN_CHAR_TABLE[:cut]
+    return "".join(table[ord(char) % len(table)] for char in text)
+
+
+def _sv(text: str) -> str:
+    return "".join(SIGN_CHAR_TABLE[ord(char) % len(SIGN_CHAR_TABLE)] for char in text)
+
+
+def _interleave(parts: list[str]) -> str:
+    result: list[str] = []
+    max_len = max(len(part) for part in parts)
+    for index in range(max_len):
+        for part in parts:
+            if index < len(part):
+                result.append(part[index])
+    return "".join(result)
+
+
 def _bbs_result(node: Mapping[str, Any], og: Mapping[str, str], source_url: str) -> LinkParseResult:
     title = _clean(node.get("title") or og.get("og:title") or "")
     description = _clean(node.get("description") or og.get("og:description") or "")
@@ -108,7 +257,7 @@ def _bbs_result(node: Mapping[str, Any], og: Mapping[str, str], source_url: str)
             LinkMedia(
                 kind="video",
                 url=video_url,
-                cover_url=images[0] if images else "",
+                cover_url=str(node.get("video_thumb") or (images[0] if images else "")),
                 headers={"Referer": XHH_REFERER},
             )
         )
