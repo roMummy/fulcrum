@@ -441,6 +441,21 @@ def test_build_replies_sends_cover_when_video_too_large(monkeypatch) -> None:
     assert [reply["type"] for reply in replies] == ["image"]
 
 
+def test_xiaoheihe_api_client_uses_approved_proxy(monkeypatch) -> None:
+    from app.services.plugin_runtime import proxy as proxy_module
+
+    endpoint = proxy_module.PluginProxyEndpoint("http", "172.17.0.1", 7890)
+    calls: list[str] = []
+    monkeypatch.setattr(proxy_module, "approved_proxy", lambda url, bypass="": calls.append(url) or endpoint)
+
+    base = _FakeClient()
+    client = xiaoheihe._api_client(base, {"proxy_url": "http://172.17.0.1:7890"})
+
+    assert client is not base
+    assert calls == ["http://172.17.0.1:7890"]
+    assert xiaoheihe._api_client(base, {}) is base
+
+
 def test_enabled_platforms_uses_switches_and_legacy_list() -> None:
     assert enabled_platforms({"enable_bilibili": True, "enable_xhs": False}) == ("bilibili",)
     assert enabled_platforms({"enabled_platforms": ["xhs"]}) == ("xhs",)

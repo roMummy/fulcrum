@@ -26,7 +26,7 @@ fields = [
     "weibo_cookies", "zhihu_cookies", "nga_cookies", "allcpp_cookies",
     "acfun_cookies", "ncm_cookies", "xiaoheihe_cookies", "tiktok_cookies",
     "twitter_cookies", "youtube_cookies", "instagram_cookies",
-    "wechat_channel_parse_api_secret",
+    "wechat_channel_parse_api_secret", "xiaoheihe_proxy_url",
 ]
 
 [runtime]
@@ -56,6 +56,7 @@ allcpp_cookies = ""
 acfun_cookies = ""
 ncm_cookies = ""
 xiaoheihe_cookies = ""
+xiaoheihe_proxy_url = ""
 tiktok_cookies = ""
 twitter_cookies = ""
 youtube_cookies = ""
@@ -258,6 +259,13 @@ label = "小黑盒 Cookies"
 kind = "secret"
 group = "平台 Cookie"
 hint = "选填；可提高成功率。"
+
+[[config.fields]]
+key = "xiaoheihe_proxy_url"
+label = "小黑盒代理地址"
+kind = "secret"
+group = "请求设置"
+hint = "选填；小黑盒接口触发风控时使用，需部署侧已批准该代理。"
 
 [[config.fields]]
 key = "tiktok_cookies"

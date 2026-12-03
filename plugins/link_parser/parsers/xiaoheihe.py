@@ -50,7 +50,8 @@ def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> Lin
     kind, ident, source_url = _classify(url)
     if kind == "bbs":
         try:
-            node = _fetch_link_tree(client, ident, headers, timeout)
+            api_client = _api_client(client, context.get("platform_config") or {})
+            node = _fetch_link_tree(api_client, ident, headers, timeout)
             if node:
                 return _bbs_result(node, {}, source_url)
         except (PluginHttpError, LinkParseError, ValueError, TypeError):
@@ -109,6 +110,21 @@ def _classify(url: str) -> tuple[str, str, str]:
         game_type, appid = match.group(1).lower(), match.group(2)
         return "game", appid, f"https://www.xiaoheihe.cn/app/topic/game/{game_type}/{appid}"
     raise LinkParseError("小黑盒链接格式不支持")
+
+
+def _api_client(client: PluginHttpClient, platform_config: Mapping[str, Any]) -> PluginHttpClient:
+    """小黑盒接口风控按服务器 IP 触发，允许平台单独配置已批准代理。"""
+
+    raw = str(platform_config.get("proxy_url") or "").strip()
+    if not raw:
+        return client
+    try:
+        from app.services.plugin_runtime.proxy import PluginProxyConfigError, approved_proxy
+
+        endpoint = approved_proxy(raw)
+    except (PluginProxyConfigError, ValueError):
+        return client
+    return PluginHttpClient(proxy=endpoint) if endpoint else client
 
 
 def _fetch_link_tree(
