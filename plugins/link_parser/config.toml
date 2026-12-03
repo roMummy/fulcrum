@@ -13,7 +13,7 @@ chat_types = ["direct", "group"]
 message_types = ["text", "app", "link", "video_channel"]
 priority = 100
 consume_policy = "continue"
-timeout_ms = 420000
+timeout_ms = 480000
 
 [matcher]
 # 先由插件自定义 matcher 识别平台，关键词只负责让所有链接进入候选。

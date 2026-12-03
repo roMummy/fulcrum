@@ -46,7 +46,7 @@ PLUGIN_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 VIDEO_RANGE_CHUNK_BYTES = 8 * 1024 * 1024
 # 转码前先把源文件拉到本地；超过体积或时间预算就放弃，避免拖垮插件执行。
 MAX_TRANSCODE_SOURCE_BYTES = 600 * 1024 * 1024
-TRANSCODE_DOWNLOAD_SECONDS = 260
+TRANSCODE_DOWNLOAD_SECONDS = 300
 MAX_IMAGES = 9
 MAX_TEXT_CHARS = 1500
 
@@ -426,34 +426,38 @@ def _download_to_file(
 
     def fetch(item: tuple[int, int]) -> int:
         start, end = item
-        if time.monotonic() > deadline:
-            return 0
-        try:
-            response = client.request(
-                "GET",
-                media.url,
-                headers={**headers, "Range": f"bytes={start}-{end}"},
-                total_timeout_seconds=45,
-                max_response_bytes=end - start + 2,
-                max_redirects=3,
-            )
-        except PluginHttpError:
-            return 0
-        if response.status_code != 206 or not response.body:
-            return 0
-        try:
-            with path.open("r+b") as handle:
-                handle.seek(start)
-                handle.write(response.body)
-        except OSError:
-            return 0
-        return len(response.body)
+        expected = end - start + 1
+        # CDN 在并发下会偶发超时，单块重试通常就能补齐。
+        for _ in range(3):
+            if time.monotonic() > deadline:
+                return 0
+            try:
+                response = client.request(
+                    "GET",
+                    media.url,
+                    headers={**headers, "Range": f"bytes={start}-{end}"},
+                    total_timeout_seconds=45,
+                    max_response_bytes=expected + 1,
+                    max_redirects=3,
+                )
+            except PluginHttpError:
+                response = None
+            if response is not None and response.status_code == 206 and len(response.body) == expected:
+                try:
+                    with path.open("r+b") as handle:
+                        handle.seek(start)
+                        handle.write(response.body)
+                except OSError:
+                    return 0
+                return expected
+            time.sleep(0.5)
+        return 0
 
     try:
         path.write_bytes(b"")
         with path.open("r+b") as handle:
             handle.truncate(total)
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             sizes = list(pool.map(fetch, ranges))
     except OSError:
         return 0
