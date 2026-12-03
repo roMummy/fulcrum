@@ -216,7 +216,7 @@ hint = "旧 dudunas 接口需要；新 parse_sph 接口留空。"
 [[config.fields]]
 key = "user_agent"
 label = "User-Agent"
-kind = "string"
+kind = "text"
 default = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 group = "请求设置"
 
