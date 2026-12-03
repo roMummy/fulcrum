@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from plugins.link_parser import plugin as link_plugin
 from plugins.link_parser.models import LinkMedia, LinkParseResult
 from plugins.link_parser.parsers import bilibili, kuaishou, wechat_channel, xhs, xiaoheihe
@@ -16,11 +18,18 @@ from plugins.link_parser.service import (
 
 
 class _FakeResponse:
-    def __init__(self, *, body: bytes = b"", url: str = "", status_code: int = 200) -> None:
+    def __init__(
+        self,
+        *,
+        body: bytes = b"",
+        url: str = "",
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.body = body
         self.url = url
         self.status_code = status_code
-        self.headers = {"content-type": "text/html; charset=utf-8"}
+        self.headers = headers or {"content-type": "text/html; charset=utf-8"}
 
     @property
     def text(self) -> str:
@@ -361,6 +370,53 @@ def test_xiaoheihe_signature_contains_rnd16() -> None:
     assert len(params["hkey"]) == 7
     assert isinstance(params["_time"], int)
     assert len(params["nonce"]) == 32
+
+
+def test_download_ranges_rejects_oversized_source() -> None:
+    from plugins.link_parser import service
+
+    class _BigClient:
+        def request(self, method: str, url: str, **kwargs):
+            return _FakeResponse(
+                body=b"0123",
+                url=url,
+                status_code=206,
+                headers={"content-range": "bytes 0-3/100"},
+            )
+
+    with pytest.raises(service._VideoTooLarge):
+        service._download_ranges(_BigClient(), "https://video.example/x.mp4", {}, 10, 10)
+
+
+def test_load_video_transcodes_when_source_exceeds_limit(monkeypatch) -> None:
+    from plugins.link_parser import service
+
+    monkeypatch.setattr(service, "PLUGIN_MAX_RESPONSE_BYTES", 4)
+    calls: list[int] = []
+    monkeypatch.setattr(
+        service,
+        "_transcode_video",
+        lambda media, max_bytes, default_user_agent="": calls.append(max_bytes) or b"transcoded",
+    )
+
+    class _RangeProbeClient:
+        def request(self, method: str, url: str, **kwargs):
+            return _FakeResponse(
+                body=b"0",
+                url=url,
+                status_code=206,
+                headers={"content-range": "bytes 0-0/200"},
+            )
+
+    media = LinkMedia(
+        kind="video",
+        url="https://video.example/x.mp4",
+        headers={"Referer": "https://www.xiaoheihe.cn/"},
+    )
+    body = service._load_video(_RangeProbeClient(), media, 10, 100)
+
+    assert body == b"transcoded"
+    assert calls == [100]
 
 
 def test_enabled_platforms_uses_switches_and_legacy_list() -> None:

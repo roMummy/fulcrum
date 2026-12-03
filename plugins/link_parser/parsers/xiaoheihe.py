@@ -258,6 +258,7 @@ def _bbs_result(node: Mapping[str, Any], og: Mapping[str, str], source_url: str)
                 kind="video",
                 url=video_url,
                 cover_url=str(node.get("video_thumb") or (images[0] if images else "")),
+                duration=float(node.get("video_duration") or 0),
                 headers={"Referer": XHH_REFERER},
             )
         )
