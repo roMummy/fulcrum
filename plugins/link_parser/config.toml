@@ -1,0 +1,141 @@
+[plugin]
+code = "link_parser"
+display_name = "多平台链接解析"
+plugin_type = "rule"
+version = "0.1.0"
+author = "Fulcrum"
+description = "解析 B 站、小红书、快手等多平台链接，统一发送文本、链接卡片和媒体。"
+default_enabled = false
+
+[capability]
+channel_types = ["wechat_ipad", "wechat_winauto", "telegram", "openclaw", "simulator", "workwechat", "wechat_webridge", "wechat_gugatool"]
+chat_types = ["direct", "group"]
+message_types = ["text", "app", "link"]
+priority = 100
+consume_policy = "continue"
+timeout_ms = 60000
+
+[matcher]
+# 先由插件自定义 matcher 识别平台，关键词只负责让所有链接进入候选。
+keywords = ["http://", "https://"]
+require_mention = false
+
+[secrets]
+fields = ["bilibili_cookies", "xhs_cookies", "kuaishou_cookies"]
+
+[runtime]
+enabled_platforms = ["bilibili", "xhs", "kuaishou"]
+bilibili_cookies = ""
+xhs_cookies = ""
+kuaishou_cookies = ""
+user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+timeout_seconds = 25
+send_text = true
+send_link_card = true
+send_video = true
+max_images = 9
+max_image_size_mb = 8
+max_video_size_mb = 30
+force_download_video = false
+
+[[config.fields]]
+key = "enabled_platforms"
+label = "启用平台"
+kind = "tags"
+default = ["bilibili", "xhs", "kuaishou"]
+group = "平台设置"
+hint = "当前支持 bilibili、xhs、kuaishou；后续平台会继续加入。"
+
+[[config.fields]]
+key = "bilibili_cookies"
+label = "B站 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；高画质或接口受限时使用。"
+
+[[config.fields]]
+key = "xhs_cookies"
+label = "小红书 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；建议配置，可提高解析成功率。"
+
+[[config.fields]]
+key = "kuaishou_cookies"
+label = "快手 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；登录态可提高成功率。"
+
+[[config.fields]]
+key = "user_agent"
+label = "User-Agent"
+kind = "string"
+default = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+group = "请求设置"
+
+[[config.fields]]
+key = "timeout_seconds"
+label = "单次解析超时（秒）"
+kind = "number"
+default = 25
+min = 5
+max = 55
+group = "请求设置"
+
+[[config.fields]]
+key = "send_text"
+label = "发送文字摘要"
+kind = "bool"
+default = true
+group = "发送设置"
+
+[[config.fields]]
+key = "send_link_card"
+label = "发送链接卡片"
+kind = "bool"
+default = true
+group = "发送设置"
+
+[[config.fields]]
+key = "send_video"
+label = "发送视频"
+kind = "bool"
+default = true
+group = "发送设置"
+
+[[config.fields]]
+key = "max_images"
+label = "最多图片数"
+kind = "number"
+default = 9
+min = 1
+max = 20
+group = "发送设置"
+
+[[config.fields]]
+key = "max_image_size_mb"
+label = "单张图片上限（MB）"
+kind = "number"
+default = 8
+min = 1
+max = 30
+group = "发送设置"
+
+[[config.fields]]
+key = "max_video_size_mb"
+label = "视频下载上限（MB）"
+kind = "number"
+default = 30
+min = 1
+max = 40
+group = "发送设置"
+hint = "超过上限只发送链接卡片；远程视频地址可直接发送时不受此限制。"
+
+[[config.fields]]
+key = "force_download_video"
+label = "强制下载视频"
+kind = "bool"
+default = false
+group = "发送设置"
+hint = "开启后所有视频都先下载再发送，适合需要 Referer 的平台。"

@@ -45,6 +45,7 @@ EXISTING_PLUGIN_CODES = {
 NEW_PLUGIN_CODES = {
     "annual_report",
     "image_source_search",
+    "link_parser",
     "moviepilot",
     "codex_quota_allocator",
     "daily_ranking",

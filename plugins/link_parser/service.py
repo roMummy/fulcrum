@@ -1,0 +1,328 @@
+"""多平台链接解析的共享注册表、HTTP 辅助和回复构造。"""
+
+from __future__ import annotations
+
+import base64
+import html
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+from urllib.parse import urlsplit
+
+from app.services.plugin_runtime.http_client import PluginHttpClient, PluginHttpError
+from app.services.plugin_runtime.replies import (
+    PluginReplyError,
+    file_reply,
+    image_reply,
+    link_reply,
+    text_reply,
+    video_reply,
+)
+from plugins.link_parser.models import LinkMedia, LinkParseResult
+
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+DEFAULT_MAX_IMAGE_MB = 8
+DEFAULT_MAX_VIDEO_MB = 30
+MAX_VIDEO_BASE64_MB = 40
+MAX_IMAGES = 9
+MAX_TEXT_CHARS = 1500
+
+URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]+", re.IGNORECASE)
+
+PARSER_REGISTRY: list["ParserSpec"] = []
+
+
+class LinkParseError(ValueError):
+    """平台解析失败；只携带简短原因，不含 Cookie 或密钥。"""
+
+
+@dataclass(frozen=True)
+class ParserSpec:
+    code: str
+    display_name: str
+    patterns: tuple[re.Pattern[str], ...]
+    parse: Callable[[str, Mapping[str, Any], PluginHttpClient], LinkParseResult]
+    referer: str = ""
+
+
+def register_parser(spec: ParserSpec) -> None:
+    PARSER_REGISTRY.append(spec)
+
+
+def find_url(content: str) -> str:
+    """提取正文中的第一条 http/https 链接。"""
+
+    for match in URL_RE.finditer(html.unescape(str(content or ""))):
+        candidate = match.group(0).rstrip(".,;:!?)]}>'\"")
+        parsed = urlsplit(candidate)
+        if parsed.scheme.lower() in {"http", "https"} and parsed.hostname:
+            return candidate
+    return ""
+
+
+def find_supported_url(content: str) -> str:
+    """返回第一条有对应解析器的链接，跳过不支持的链接。"""
+
+    for match in URL_RE.finditer(html.unescape(str(content or ""))):
+        candidate = match.group(0).rstrip(".,;:!?)]}>'\"")
+        parsed = urlsplit(candidate)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            continue
+        if match_parser(candidate) is not None:
+            return candidate
+    return ""
+
+
+def match_parser(url: str) -> ParserSpec | None:
+    for spec in PARSER_REGISTRY:
+        if any(pattern.search(url) for pattern in spec.patterns):
+            return spec
+    return None
+
+
+def enabled_platforms(config: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = config.get("enabled_platforms")
+    if isinstance(raw, (list, tuple)):
+        values = tuple(str(item).strip() for item in raw if str(item).strip())
+        if values:
+            return values
+    return tuple(spec.code for spec in PARSER_REGISTRY)
+
+
+def parse_url(url: str, config: Mapping[str, Any], client: PluginHttpClient) -> LinkParseResult:
+    spec = match_parser(url)
+    if spec is None:
+        raise LinkParseError("暂不支持这个链接")
+    if spec.code not in enabled_platforms(config):
+        raise LinkParseError(f"{spec.display_name}解析未启用")
+    platform_config = _platform_config(config, spec.code)
+    headers = build_headers(spec, platform_config, config)
+    return spec.parse(url, {"headers": headers, "platform_config": platform_config, "config": config}, client)
+
+
+def build_headers(
+    spec: ParserSpec,
+    platform_config: Mapping[str, Any],
+    config: Mapping[str, Any],
+) -> dict[str, str]:
+    user_agent = str(config.get("user_agent") or DEFAULT_USER_AGENT).strip()
+    headers = {
+        "User-Agent": user_agent,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    referer = str(platform_config.get("referer") or spec.referer or "").strip()
+    if referer:
+        headers["Referer"] = referer
+    cookies = str(platform_config.get("cookies") or "").strip()
+    if cookies:
+        normalized = _normalize_cookie_header(cookies)
+        if normalized:
+            headers["Cookie"] = normalized
+    return headers
+
+
+def build_replies(
+    client: PluginHttpClient,
+    result: LinkParseResult,
+    config: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """把统一结果转换成 Fulcrum 回复；失败媒体会降级为卡片。"""
+
+    replies: list[dict[str, Any]] = []
+    timeout = _bounded_float(config.get("timeout_seconds"), 20.0, 3.0, 55.0)
+
+    if _as_bool(config.get("send_text"), default=True):
+        summary = _summary_text(result)
+        if summary:
+            replies.append(text_reply(summary))
+
+    if _as_bool(config.get("send_link_card"), default=True) and result.url:
+        thumb_url = next(
+            (
+                media.cover_url
+                for media in result.media
+                if media.cover_url and _is_http_url(media.cover_url)
+            ),
+            "",
+        )
+        title = " | ".join(part for part in (result.display_name, result.title) if part)[:200]
+        try:
+            replies.append(
+                link_reply(
+                    url=result.url,
+                    title=title or result.url,
+                    description=result.text[:1000],
+                    thumb_url=thumb_url,
+                )
+            )
+        except PluginReplyError:
+            pass
+
+    send_video = _as_bool(config.get("send_video"), default=True)
+    max_images = _bounded_int(config.get("max_images"), MAX_IMAGES, 1, 20)
+    max_image_bytes = _bounded_int(config.get("max_image_size_mb"), DEFAULT_MAX_IMAGE_MB, 1, 30) * 1024 * 1024
+    max_video_mb = min(
+        _bounded_int(config.get("max_video_size_mb"), DEFAULT_MAX_VIDEO_MB, 1, 100),
+        MAX_VIDEO_BASE64_MB,
+    )
+    force_download_video = _as_bool(config.get("force_download_video"), default=False)
+
+    seen: set[tuple[str, str]] = set()
+    image_count = 0
+    for media in result.media:
+        if not media.url or not _is_http_url(media.url):
+            continue
+        key = (media.kind, media.url)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if media.kind == "image":
+                if image_count >= max_images:
+                    continue
+                body = _download(client, media, timeout, max_image_bytes)
+                if body:
+                    replies.append(image_reply(base64_data=base64.b64encode(body).decode("ascii")))
+                    image_count += 1
+            elif media.kind == "video" and send_video:
+                if media.headers or force_download_video:
+                    body = _download(client, media, timeout, max_video_mb * 1024 * 1024)
+                    if not body:
+                        continue
+                    cover = _download_cover(client, media, timeout, max_image_bytes)
+                    kwargs: dict[str, Any] = {"video_base64": base64.b64encode(body).decode("ascii")}
+                    if cover:
+                        kwargs["cover_base64"] = base64.b64encode(cover).decode("ascii")
+                    if media.duration:
+                        kwargs["play_length"] = int(media.duration)
+                    replies.append(video_reply(**kwargs))
+                else:
+                    replies.append(video_reply(video_url=media.url))
+            elif media.kind == "audio":
+                replies.append(file_reply(file_name=media.file_name or "audio.mp3", file_url=media.url))
+            elif media.kind == "file":
+                replies.append(file_reply(file_name=media.file_name or "file.bin", file_url=media.url))
+        except (PluginHttpError, PluginReplyError, ValueError):
+            continue
+
+    if not replies:
+        fallback = result.url or result.text or result.title or "链接解析失败"
+        replies.append(text_reply(fallback[:MAX_TEXT_CHARS]))
+    return replies
+
+
+def _summary_text(result: LinkParseResult) -> str:
+    parts = [result.display_name]
+    if result.author:
+        parts.append(f"@{result.author}")
+    if result.title:
+        parts.append(result.title)
+    if result.text and result.text.strip() and result.text.strip() != result.title.strip():
+        parts.append(result.text.strip())
+    if result.extra_text:
+        parts.append(result.extra_text)
+    return "\n".join(parts)[:MAX_TEXT_CHARS]
+
+
+def _download(
+    client: PluginHttpClient,
+    media: LinkMedia,
+    timeout: float,
+    max_bytes: int,
+) -> bytes:
+    response = client.request(
+        "GET",
+        media.url,
+        headers=dict(media.headers or {}),
+        total_timeout_seconds=timeout,
+        max_response_bytes=max(1, int(max_bytes)),
+        max_redirects=3,
+    )
+    if response.status_code >= 400 or not response.body:
+        return b""
+    return response.body
+
+
+def _download_cover(
+    client: PluginHttpClient,
+    media: LinkMedia,
+    timeout: float,
+    max_bytes: int,
+) -> bytes:
+    if not media.cover_url or not _is_http_url(media.cover_url):
+        return b""
+    try:
+        response = client.request(
+            "GET",
+            media.cover_url,
+            headers=dict(media.headers or {}),
+            total_timeout_seconds=min(timeout, 10.0),
+            max_response_bytes=max(1, int(max_bytes)),
+            max_redirects=3,
+        )
+        return response.body if response.status_code < 400 else b""
+    except PluginHttpError:
+        return b""
+
+
+def _normalize_cookie_header(cookies: str) -> str:
+    text = str(cookies or "").strip()
+    if not text:
+        return ""
+    if "\t" in text and "\n" in text:
+        pairs: list[str] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) == 7 and parts[5]:
+                pairs.append(f"{parts[5]}={parts[6]}")
+        return "; ".join(pairs)
+    return text.replace("\r", "").replace("\n", " ")
+
+
+def _platform_config(config: Mapping[str, Any], code: str) -> dict[str, Any]:
+    nested = config.get(code)
+    if isinstance(nested, Mapping):
+        return dict(nested)
+    prefix = f"{code}_"
+    return {str(key)[len(prefix):]: value for key, value in config.items() if str(key).startswith(prefix)}
+
+
+def _is_http_url(value: str) -> bool:
+    parsed = urlsplit(str(value or "").strip())
+    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname)
+
+
+def _as_bool(value: Any, *, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
+    try:
+        normalized = int(value)
+    except (TypeError, ValueError):
+        normalized = default
+    return max(minimum, min(normalized, maximum))
+
+
+def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -> float:
+    try:
+        normalized = float(value)
+    except (TypeError, ValueError):
+        normalized = default
+    return max(minimum, min(normalized, maximum))
