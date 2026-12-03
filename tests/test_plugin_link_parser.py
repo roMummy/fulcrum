@@ -292,6 +292,49 @@ def test_build_replies_text_card_image_and_video() -> None:
     assert [reply["type"] for reply in replies] == ["text", "link", "image", "video"]
 
 
+def test_wechat_channel_direct_finder_media() -> None:
+    details = {
+        "content_xml": (
+            'wxid_x:\n<?xml version="1.0"?><msg><appmsg><type>51</type><finderFeed>'
+            "<objectId>15068255189922810783</objectId>"
+            "<nickname>视频号作者</nickname><desc>视频号标题</desc>"
+            "<mediaList><media>"
+            "<url>http://wxapp.tc.qq.com/video?x=1&amp;y=2</url>"
+            "<coverUrl>https://wxapp.tc.qq.com/cover.jpg</coverUrl>"
+            "<videoPlayDuration>12</videoPlayDuration>"
+            "</media></mediaList></finderFeed></appmsg></msg>"
+        ),
+        "appmsg": {
+            "kind": "video_channel",
+            "video_channel": {
+                "object_id": "15068255189922810783",
+                "object_nonce_id": "nonce_123",
+                "nickname": "视频号作者",
+                "description": "视频号标题",
+            },
+        },
+    }
+    context = {
+        "content": "<msg><appmsg><type>51</type></appmsg></msg>",
+        "normalized_event": {"details": details},
+        "execution": SimpleNamespace(tenant_id=1, channel_id=4, channel_type="wechat_gugatool"),
+    }
+
+    class _NoApiClient:
+        def get_json(self, *args, **kwargs):
+            raise AssertionError("直链可用时不应请求外部解析接口")
+
+    result = wechat_channel.parse_context(context, {}, _NoApiClient())
+
+    assert result.title == "视频号标题"
+    assert result.author == "视频号作者"
+    assert result.media[0].url == "http://wxapp.tc.qq.com/video?x=1&y=2"
+    assert result.media[0].cover_url == "https://wxapp.tc.qq.com/cover.jpg"
+    assert result.media[0].duration == 12
+    assert result.media[0].headers
+    assert "channels.weixin.qq.com/web/pages/feed" in result.url
+
+
 def test_enabled_platforms_uses_switches_and_legacy_list() -> None:
     assert enabled_platforms({"enable_bilibili": True, "enable_xhs": False}) == ("bilibili",)
     assert enabled_platforms({"enabled_platforms": ["xhs"]}) == ("xhs",)

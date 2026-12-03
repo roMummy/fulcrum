@@ -10,7 +10,7 @@ default_enabled = false
 [capability]
 channel_types = ["wechat_ipad", "wechat_winauto", "telegram", "openclaw", "simulator", "workwechat", "wechat_webridge", "wechat_gugatool"]
 chat_types = ["direct", "group"]
-message_types = ["text", "app", "link"]
+message_types = ["text", "app", "link", "video_channel"]
 priority = 100
 consume_policy = "continue"
 timeout_ms = 180000
