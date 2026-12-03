@@ -30,11 +30,21 @@ fields = [
 ]
 
 [runtime]
-enabled_platforms = [
-    "bilibili", "xhs", "kuaishou", "wechat_channel",
-    "weibo", "zhihu", "nga", "allcpp", "acfun", "ncm",
-    "xiaoheihe", "tiktok", "twitter", "youtube", "instagram",
-]
+enable_bilibili = true
+enable_xhs = true
+enable_kuaishou = true
+enable_wechat_channel = true
+enable_weibo = true
+enable_zhihu = true
+enable_nga = true
+enable_allcpp = true
+enable_acfun = true
+enable_ncm = true
+enable_xiaoheihe = true
+enable_tiktok = true
+enable_twitter = true
+enable_youtube = true
+enable_instagram = true
 bilibili_cookies = ""
 xhs_cookies = ""
 kuaishou_cookies = ""
@@ -65,16 +75,109 @@ max_video_size_mb = 30
 force_download_video = false
 
 [[config.fields]]
-key = "enabled_platforms"
-label = "启用平台"
-kind = "tags"
-default = [
-    "bilibili", "xhs", "kuaishou", "wechat_channel",
-    "weibo", "zhihu", "nga", "allcpp", "acfun", "ncm",
-    "xiaoheihe", "tiktok", "twitter", "youtube", "instagram",
-]
-group = "平台设置"
-hint = "只启用需要的平台；未启用的平台会静默跳过。"
+key = "enable_bilibili"
+label = "B站"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_xhs"
+label = "小红书"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_kuaishou"
+label = "快手"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_wechat_channel"
+label = "微信视频号"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_weibo"
+label = "微博"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_zhihu"
+label = "知乎"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_nga"
+label = "NGA"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_allcpp"
+label = "CPP"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_acfun"
+label = "AcFun"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_ncm"
+label = "网易云音乐"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_xiaoheihe"
+label = "小黑盒"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_tiktok"
+label = "TikTok"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_twitter"
+label = "Twitter/X"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_youtube"
+label = "YouTube"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_instagram"
+label = "Instagram"
+kind = "bool"
+default = true
+group = "平台开关"
 
 [[config.fields]]
 key = "bilibili_cookies"

@@ -14,7 +14,7 @@
 
 ## 配置
 
-- `enabled_platforms`：启用哪些平台，默认包含当前已移植的全部平台。
+- 每个平台一个开关：`enable_bilibili`、`enable_xhs`、`enable_kuaishou`、`enable_wechat_channel`、`enable_weibo`、`enable_zhihu`、`enable_nga`、`enable_allcpp`、`enable_acfun`、`enable_ncm`、`enable_xiaoheihe`、`enable_tiktok`、`enable_twitter`、`enable_youtube`、`enable_instagram`。
 - 各平台 Cookie：`bilibili_cookies`、`xhs_cookies`、`kuaishou_cookies`、`weibo_cookies`、`zhihu_cookies`、`nga_cookies`、`allcpp_cookies`、`acfun_cookies`、`ncm_cookies`、`xiaoheihe_cookies`、`tiktok_cookies`、`twitter_cookies`、`youtube_cookies`、`instagram_cookies`，均选填。
 - `twitter_api_base`：Twitter/X 解析服务，默认 `https://api.fxtwitter.com`。
 - `allcpp_show_work_content` / `allcpp_text_max_length`：CPP 图文正文显示。

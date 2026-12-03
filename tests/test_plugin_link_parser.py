@@ -6,7 +6,13 @@ from types import SimpleNamespace
 from plugins.link_parser import plugin as link_plugin
 from plugins.link_parser.models import LinkMedia, LinkParseResult
 from plugins.link_parser.parsers import bilibili, kuaishou, wechat_channel, xhs
-from plugins.link_parser.service import build_replies, find_supported_url, find_url, match_parser
+from plugins.link_parser.service import (
+    build_replies,
+    enabled_platforms,
+    find_supported_url,
+    find_url,
+    match_parser,
+)
 
 
 class _FakeResponse:
@@ -185,6 +191,11 @@ def test_build_replies_text_card_image_and_video() -> None:
     )
 
     assert [reply["type"] for reply in replies] == ["text", "link", "image", "video"]
+
+
+def test_enabled_platforms_uses_switches_and_legacy_list() -> None:
+    assert enabled_platforms({"enable_bilibili": True, "enable_xhs": False}) == ("bilibili",)
+    assert enabled_platforms({"enabled_platforms": ["xhs"]}) == ("xhs",)
 
 
 def test_wechat_channel_context_matching() -> None:

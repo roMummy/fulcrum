@@ -99,6 +99,20 @@ def match_context_parser(context: Any, config: Mapping[str, Any]) -> ParserSpec 
 
 
 def enabled_platforms(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """优先读每平台开关；保留旧的 enabled_platforms 列表兼容。"""
+
+    switched: list[str] = []
+    has_switch = False
+    for spec in PARSER_REGISTRY:
+        key = f"enable_{spec.code}"
+        if key not in config:
+            continue
+        has_switch = True
+        if _as_bool(config.get(key), default=True):
+            switched.append(spec.code)
+    if has_switch:
+        return tuple(switched)
+
     raw = config.get("enabled_platforms")
     if isinstance(raw, (list, tuple)):
         values = tuple(str(item).strip() for item in raw if str(item).strip())
