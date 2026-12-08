@@ -95,6 +95,18 @@ class BookPeriod:
 
 
 @dataclass(frozen=True)
+class TargetWindow:
+    """Bounded message window used for model analysis and booklet rendering."""
+
+    context_messages: list[dict[str, Any]]
+    target_messages: list[dict[str, Any]]
+    prompt_messages: list[dict[str, Any]]
+    room_name: str
+    subject_name: str
+    original_text_count: int
+
+
+@dataclass(frozen=True)
 class LlmCredentials:
     api_base: str
     model: str
@@ -213,7 +225,7 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
         return rate_error
 
     try:
-        context_messages, target_messages, room_name, subject_name = _read_target_messages(
+        window = _read_target_messages(
             db,
             context,
             period,
@@ -221,6 +233,11 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
         )
     except _BookInputError as exc:
         return _business_error(exc.code, exc.message, status=exc.status)
+    context_messages = window.context_messages
+    target_messages = window.target_messages
+    room_name = window.room_name
+    subject_name = window.subject_name
+    prompt_messages = window.prompt_messages
 
     subject_avatar = _sender_avatar_url(db, context)
     subject_avatar_data = _avatar_data_uri(subject_avatar)
@@ -230,15 +247,6 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
         return credential_error
     assert credentials is not None
 
-    prompt_messages = [
-        {
-            "id": item["id"],
-            "kind": item["kind"],
-            "timestamp": item["timestamp"],
-            "text": _redact_for_model(item["text"]),
-        }
-        for item in target_messages
-    ]
     serialized_prompt = json.dumps(prompt_messages, ensure_ascii=False, separators=(",", ":"))
     if len(serialized_prompt) > config.max_input_chars:
         return _business_error("input_too_large", "所选时段的本人发言超过模型输入上限，请缩短时段。")
@@ -295,7 +303,10 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
         return published
     book_url, file_name = published
     title = f"{subject_name}的聊天人格手册"
-    description = f"{period.label} · 本人发言 {len(target_messages)} 条 · 暂定解读"
+    description = f"{period.label} · 分析文本 {len(prompt_messages)} 条 · 暂定解读"
+    truncation_note = ""
+    if window.original_text_count > len(prompt_messages):
+        truncation_note = f"（时段内共 {window.original_text_count} 条文本发言，已按最近发言截取）"
     return PluginExecutionResult(
         ok=True,
         status="completed",
@@ -310,7 +321,7 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
             "replies": standard_replies(
                 [
                     text_reply(
-                        f"{period.label}聊天人格手册已生成，共 {len(target_messages)} 条本人发言。"
+                        f"{period.label}人格分析已生成，本次分析文本发言 {len(prompt_messages)} 条。{truncation_note}"
                     ),
                     link_reply(
                         url=book_url,
@@ -360,8 +371,8 @@ def _read_target_messages(
     context: PluginExecutionContext,
     period: BookPeriod,
     config: BookConfig,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, str]:
-    """Read a bounded group window and split stable target-speaker rows."""
+) -> TargetWindow:
+    """Read a bounded text analysis window and split stable target-speaker rows."""
 
     from app.models.entities import BotPlugin, Conversation, Message
     from sqlalchemy import select
@@ -415,20 +426,34 @@ def _read_target_messages(
         for row in rows
         if str(row.direction or "").strip().lower() == "in" and str(row.sender_id or "").strip() == sender_id
     ]
-    target_count = len(target_rows)
-    if target_count > config.max_target_messages:
-        raise _BookInputError(
-            "message_limit_exceeded",
-            f"所选时段本人发言为 {target_count} 条，超过 {config.max_target_messages} 条上限，请缩短时段。",
-        )
-    if target_count < config.min_target_messages:
+    # 模型只分析文本/引用消息；图片、视频等仍保留在手册统计里。
+    text_target_rows = [
+        row
+        for row in target_rows
+        if str(row.message_type or "").strip().lower() in {"text", "quote"}
+        and str(row.content or "").strip()
+    ]
+    original_text_count = len(text_target_rows)
+    if original_text_count < config.min_target_messages:
         raise _BookInputError(
             "insufficient_messages",
-            f"所选时段本人只有 {target_count} 条发言，至少需要 {config.min_target_messages} 条。",
+            f"所选时段本人只有 {original_text_count} 条文本发言，至少需要 {config.min_target_messages} 条。",
             status="skipped",
         )
+    trimmed = False
+    if len(text_target_rows) > config.max_target_messages:
+        # 只保留最近的文本发言，从时间窗口上裁掉更早的部分。
+        text_target_rows = text_target_rows[-config.max_target_messages:]
+        first_kept_row_id = text_target_rows[0].id
+        start_index = next(
+            (index for index, row in enumerate(rows) if row.id == first_kept_row_id),
+            0,
+        )
+        rows = rows[start_index:]
+        trimmed = True
 
-    subject_name = _safe_display_name(target_rows[0].sender_name or "", sender_id) if target_rows else _safe_display_name("", sender_id)
+    subject_row = text_target_rows[0] if text_target_rows else (target_rows[0] if target_rows else None)
+    subject_name = _safe_display_name(subject_row.sender_name or "", sender_id) if subject_row else _safe_display_name("", sender_id)
     context_messages: list[dict[str, Any]] = []
     target_messages: list[dict[str, Any]] = []
     for record in rows:
@@ -450,7 +475,49 @@ def _read_target_messages(
         if is_target:
             target_messages.append(normalized)
 
-    return context_messages, target_messages, room_name, subject_name
+    prompt_messages = [
+        {"id": item["id"], "kind": item["kind"], "timestamp": item["timestamp"], "text": item["text"]}
+        for item in target_messages
+        if item["kind"] == "text" and item["text"].strip()
+    ]
+
+    def _prompt_size(item: Mapping[str, Any]) -> int:
+        return len(json.dumps(item, ensure_ascii=False, separators=(",", ":")))
+
+    total_prompt_chars = 2 + sum(_prompt_size(item) for item in prompt_messages) + max(0, len(prompt_messages) - 1)
+    while prompt_messages and total_prompt_chars > config.max_input_chars:
+        removed = prompt_messages.pop(0)
+        total_prompt_chars -= _prompt_size(removed) + (1 if prompt_messages else 0)
+        trimmed = True
+    if len(prompt_messages) < config.min_target_messages:
+        raise _BookInputError(
+            "insufficient_messages",
+            f"按模型输入上限截断后只剩 {len(prompt_messages)} 条文本发言，至少需要 {config.min_target_messages} 条。",
+            status="skipped",
+        )
+    if trimmed and prompt_messages:
+        first_kept_id = prompt_messages[0]["id"]
+        context_start = next(
+            (index for index, item in enumerate(context_messages) if item.get("id") == first_kept_id),
+            None,
+        )
+        if context_start is not None:
+            context_messages = context_messages[context_start:]
+        target_start = next(
+            (index for index, item in enumerate(target_messages) if item.get("id") == first_kept_id),
+            None,
+        )
+        if target_start is not None:
+            target_messages = target_messages[target_start:]
+
+    return TargetWindow(
+        context_messages=context_messages,
+        target_messages=target_messages,
+        prompt_messages=prompt_messages,
+        room_name=room_name,
+        subject_name=subject_name,
+        original_text_count=original_text_count,
+    )
 
 
 def _sender_avatar_url(db: Session, context: PluginExecutionContext) -> str:
@@ -730,10 +797,10 @@ def _normalize_command(value: Any) -> str:
 def _resolve_period(argument: str, max_days: int, today: date) -> BookPeriod:
     text = str(argument or "").strip()
     if not text:
-        previous_month_end = today.replace(day=1) - timedelta(days=1)
-        start = previous_month_end.replace(day=1)
-        end = previous_month_end
-        label = f"{start.year} 年 {start.month} 月"
+        # 默认分析今年 1 月 1 日至今的本人文本发言。
+        start = date(today.year, 1, 1)
+        end = today
+        label = f"{today.year} 年至今"
     elif re.fullmatch(r"\d{4}-\d{2}", text):
         year, month = map(int, text.split("-"))
         if not 2000 <= year <= 2100 or not 1 <= month <= 12:

@@ -382,15 +382,15 @@ def test_same_name_different_stable_id_is_not_included(book_env) -> None:
             )
         )
         db.commit()
-        context, target, _room, _subject = plugin._read_target_messages(
+        window = plugin._read_target_messages(
             db,
             _context(identity),
             plugin.BookPeriod(date(2026, 11, 1), date(2026, 11, 30), "2026 年 11 月"),
             plugin._load_config(_config()),
         )
-    assert len(target) == 51
-    assert "同名但不是我" not in {item["text"] for item in target}
-    others = [item for item in context if item["sender"] != "林一帆"]
+    assert len(window.target_messages) == 51
+    assert "同名但不是我" not in {item["text"] for item in window.target_messages}
+    others = [item for item in window.context_messages if item["sender"] != "林一帆"]
     assert all(item["sender"].startswith(("member-", "other:")) for item in others)
 
 
@@ -406,16 +406,16 @@ def test_messages_are_redacted_before_rendering(book_env) -> None:
         ).first()
         target.content = sensitive
         db.commit()
-        context_messages, target_messages, _room, _subject = plugin._read_target_messages(
+        window = plugin._read_target_messages(
             db,
             _context(identity),
             plugin.BookPeriod(date(2026, 11, 1), date(2026, 11, 30), "2026 年 11 月"),
             plugin._load_config(_config()),
         )
-    rendered_texts = [item["text"] for item in context_messages]
+    rendered_texts = [item["text"] for item in window.context_messages]
     assert all("13812345678" not in text and "demo@example.com" not in text and "wxid_abcdef123456" not in text for text in rendered_texts)
     assert any("[手机号已脱敏]" in text and "[邮箱已脱敏]" in text and "[账号已脱敏]" in text for text in rendered_texts)
-    assert target_messages
+    assert window.prompt_messages
 
 
 def test_forged_live_model_evidence_fails_without_artifact(book_env) -> None:
@@ -505,9 +505,8 @@ def test_image_target_id_is_rejected_as_evidence(book_env) -> None:
     }
 
 
-def test_input_limit_rejects_before_model_call(book_env) -> None:
+def test_input_limit_truncates_oldest_text_messages(book_env) -> None:
     factory, identity = book_env
-    decision = type("Decision", (), {"allowed": True, "retry_after_seconds": 0})()
     with tenant_scope(identity["tenant_id"]), tenant_session(factory) as db:
         target = db.query(Message).filter(
             Message.conversation_id == identity["conversation_id"],
@@ -517,19 +516,15 @@ def test_input_limit_rejects_before_model_call(book_env) -> None:
         ).first()
         target.content = "长" * 110_000
         db.commit()
-        with patch.object(plugin.PluginRateLimiter, "consume", return_value=decision), patch.object(plugin, "_generate_analysis") as generator:
-            result = plugin.execute_message_action(
-                db,
-                PluginExecutionRequest(
-                    action="execute",
-                    config=_config(),
-                    payload={"content": "人格分析 2026-11"},
-                    context=_context(identity),
-                ),
-            )
-    assert result.ok is False
-    assert result.output["provider_status"] == "input_too_large"
-    generator.assert_not_called()
+        window = plugin._read_target_messages(
+            db,
+            _context(identity),
+            plugin.BookPeriod(date(2026, 11, 1), date(2026, 11, 30), "2026 年 11 月"),
+            plugin._load_config(_config()),
+        )
+    assert window.original_text_count == 50
+    assert len(window.prompt_messages) < 50
+    assert all("长" * 1000 not in item["text"] for item in window.prompt_messages)
 
 
 def test_renderer_failure_leaves_no_artifact(book_env, monkeypatch) -> None:
@@ -562,24 +557,9 @@ def test_renderer_failure_leaves_no_artifact(book_env, monkeypatch) -> None:
     assert all(not path.exists() for path in workdirs)
 
 
-def test_message_limit_and_model_failure_fail_closed(book_env, monkeypatch) -> None:
+def test_model_failure_fails_closed(book_env) -> None:
     factory, identity = book_env
-    generated = json.dumps(_analysis_with_ids(identity["message_ids"]), ensure_ascii=False)
-    monkeypatch.setattr(plugin, "_generate_analysis", lambda *args, **kwargs: _analysis_with_ids(identity["message_ids"]))
     decision = type("Decision", (), {"allowed": True, "retry_after_seconds": 0})()
-    with tenant_scope(identity["tenant_id"]), tenant_session(factory) as db, patch.object(plugin.PluginRateLimiter, "consume", return_value=decision):
-        result = plugin.execute_message_action(
-            db,
-            PluginExecutionRequest(
-                action="execute",
-                config=_config(max_target_messages=20),
-                payload={"content": "人格分析 2026-11"},
-                context=_context(identity),
-            ),
-        )
-    assert result.ok is False
-    assert result.output["provider_status"] == "message_limit_exceeded"
-
     with tenant_scope(identity["tenant_id"]), tenant_session(factory) as db, patch.object(plugin.PluginRateLimiter, "consume", return_value=decision):
         with patch.object(plugin, "_generate_analysis", side_effect=TimeoutError("timed out")):
             result = plugin.execute_message_action(
@@ -648,6 +628,29 @@ def test_engine_cache_key_tracks_content_for_upgrade_and_rollback(tmp_path: Path
     )
     rollback = _load_plugin_copy(new_dir, "hot_upgrade_rollback_plugin")
     assert rollback._engine.__name__ == old._engine.__name__
+
+
+def test_default_period_is_current_year_to_date() -> None:
+    period = plugin._resolve_period("", 366, date(2026, 12, 8))
+    assert period.start == date(2026, 1, 1)
+    assert period.end == date(2026, 12, 8)
+    assert period.label == "2026 年至今"
+
+
+def test_text_analysis_keeps_most_recent_messages_when_over_limit(book_env) -> None:
+    factory, identity = book_env
+    with tenant_scope(identity["tenant_id"]), tenant_session(factory) as db:
+        period = plugin.BookPeriod(date(2026, 11, 1), date(2026, 11, 30), "2026 年 11 月")
+        full = plugin._read_target_messages(
+            db, _context(identity), period, plugin._load_config(_config(max_target_messages=500))
+        )
+        truncated = plugin._read_target_messages(
+            db, _context(identity), period, plugin._load_config(_config(max_target_messages=20, min_target_messages=5))
+        )
+    assert truncated.original_text_count == 50
+    assert len(truncated.prompt_messages) == 20
+    assert all(item["kind"] == "text" for item in truncated.prompt_messages)
+    assert [item["id"] for item in truncated.prompt_messages] == [item["id"] for item in full.prompt_messages][-20:]
 
 
 def test_upgrade_ignores_legacy_fixed_engine_module(tmp_path: Path) -> None:
