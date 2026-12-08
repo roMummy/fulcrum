@@ -1681,7 +1681,7 @@ def _apply_reply_mode(
     # 引用会被手机端整条拒绝(quote_message_id not found);事件也没有“触发人”可 @,只发普通文本。
     if str(context.message_type or "").startswith("group_member_"):
         return payloads
-    default = "plain" if context.channel_type == "wechat_ipad" else DEFAULT_REPLY_MODE
+    default = DEFAULT_REPLY_MODE
     mode = str(output.get("reply_mode") or context.binding_config.get("reply_mode") or default).strip().lower()
     if mode not in REPLY_MODES or mode == "plain":
         return payloads
@@ -1696,10 +1696,15 @@ def _apply_reply_mode(
             continue
         updated = dict(item)
         if context.channel_type == "wechat_ipad":
-            if mode in ("quote", "both"):
+            # reply_to_id 必须是当前会话里真实存在的入站消息 ID，否则手机端整条拒绝。
+            quoted = mode in ("quote", "both") and bool(context.message_id)
+            if quoted:
                 updated["reply_to_id"] = context.message_id
-            if mode in ("mention", "both") and sender_id:
+            if sender_id and (mode == "mention" or (mode == "both" and not quoted)):
+                # 没有可引用原消息时，both 退化成真正的 @。
                 updated["at"] = sender_id
+            if sender_id and mode in ("mention", "both"):
+                # 引用时只在正文内联 @昵称，避免引用与 at 同时出现被手机端拒绝。
                 updated["content"] = f"@{message.get('sender_name') or sender_id} {updated.get('content') or ''}"
             payloads[index] = updated
             break
