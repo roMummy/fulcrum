@@ -11,6 +11,12 @@ from plugins.link_parser.models import LinkMedia, LinkParseResult
 from plugins.link_parser.service import LinkParseError, ParserSpec, register_parser
 
 XHS_DOMAIN = "https://www.xiaohongshu.com"
+# 小红书网页端未登录会 302 到 login，移动端分享页仍可直接返回笔记数据；
+# 短链展开与笔记页请求统一使用移动端 UA。
+XHS_MOBILE_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
 INITIAL_STATE_RE = re.compile(r"window\.__INITIAL_STATE__=(.*?)</script>", re.S)
 XHS_ID_RE = re.compile(r"/(?:explore|discovery/item)/([0-9a-zA-Z]+)")
 SHORT_LINK_RE = re.compile(r"https?://xhslink\.(?:com|cn)/", re.I)
@@ -33,6 +39,7 @@ def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> Lin
         {
             "Origin": "https://www.xiaohongshu.com",
             "X-Requested-With": "XMLHttpRequest",
+            "User-Agent": XHS_MOBILE_USER_AGENT,
         }
     )
     timeout = float(context.get("config", {}).get("timeout_seconds") or 20)
@@ -54,13 +61,15 @@ def parse(url: str, context: Mapping[str, Any], client: PluginHttpClient) -> Lin
     if not xhs_id:
         raise LinkParseError("小红书链接缺少笔记编号")
 
-    explore_url = _to_explore_url(target)
+    # 移动端 discovery 页可直接读取 noteData；explore 页在未登录时会跳登录，
+    # 因此优先走 discovery，失败再回退 explore。
+    discovery_url = _to_discovery_url(target)
     try:
-        return _parse_explore(explore_url, xhs_id, url, headers, timeout, client)
+        return _parse_discovery(discovery_url, url, headers, timeout, client)
     except (LinkParseError, PluginHttpError, ValueError):
-        discovery_url = _to_discovery_url(target)
-        if discovery_url != explore_url:
-            return _parse_discovery(discovery_url, url, headers, timeout, client)
+        explore_url = _to_explore_url(target)
+        if explore_url != discovery_url:
+            return _parse_explore(explore_url, xhs_id, url, headers, timeout, client)
         raise
 
 
@@ -178,10 +187,18 @@ def _video_url(note: Mapping[str, Any]) -> str:
         return ""
     media = video.get("media") if isinstance(video.get("media"), Mapping) else {}
     stream = media.get("stream") if isinstance(media.get("stream"), Mapping) else {}
-    for key in ("h265", "h264", "av1", "h266"):
+    if not stream and isinstance(video.get("mediaV2"), str):
+        # 新版笔记把流信息序列化在 mediaV2 字符串里，兼容两种结构。
+        try:
+            parsed = json.loads(video["mediaV2"])
+        except ValueError:
+            parsed = {}
+        stream = parsed.get("stream") if isinstance(parsed.get("stream"), Mapping) else {}
+    # 优先 H.264，兼容微信手机端播放；缺失时再尝试其他编码。
+    for key in ("h264", "h265", "av1", "h266"):
         candidates = stream.get(key)
         if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping):
-            url = str(candidates[0].get("masterUrl") or "").strip()
+            url = str(candidates[0].get("masterUrl") or candidates[0].get("master_url") or "").strip()
             if url:
                 return url
     return ""
