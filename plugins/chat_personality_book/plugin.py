@@ -36,7 +36,7 @@ from app.services.plugin_runtime.text_generation import (
 )
 
 COMMAND_PREFIXES = ("/", "#", "／")
-DEFAULT_COMMANDS = ("聊天人格手册", "人格手册")
+DEFAULT_COMMANDS = ("人格分析",)
 USER_RATE_LIMIT = 1
 USER_RATE_WINDOW_SECONDS = 600
 MIN_BOOK_BYTES = 1_000_000
@@ -178,13 +178,13 @@ def execute_action(request: PluginExecutionRequest) -> PluginExecutionResult:
         return PluginExecutionResult(
             ok=True,
             status="running",
-            message="聊天人格手册插件已就绪。",
+            message="人格分析插件已就绪。",
             output={
                 "commands": list(DEFAULT_COMMANDS),
                 "render_only": True,
             },
         )
-    return _business_error("unsupported", "聊天人格手册需要通过群聊命令触发。", status="unsupported")
+    return _business_error("unsupported", "人格分析需要通过群聊命令触发。", status="unsupported")
 
 
 def execute_message_action(db: Session, request: PluginExecutionRequest) -> PluginExecutionResult:
@@ -194,12 +194,12 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
         return execute_action(request)
     context = request.context
     if not _is_trusted_group_text(context):
-        return _business_error("group_text_only", "聊天人格手册只支持本人通过群聊命令发起。")
+        return _business_error("group_text_only", "人格分析只支持本人通过群聊命令发起。")
 
     config = _load_config(request.config)
     command, argument_text = _resolve_request_command(request.payload)
     if command not in DEFAULT_COMMANDS:
-        return _business_error("command_required", "请使用「聊天人格手册」命令。")
+        return _business_error("command_required", "请使用「人格分析」命令。")
     if not str(context.sender_id or "").strip():
         return _business_error("sender_required", "无法确认你的群成员身份，请稍后重试。")
 
@@ -737,7 +737,7 @@ def _resolve_period(argument: str, max_days: int, today: date) -> BookPeriod:
     elif re.fullmatch(r"\d{4}-\d{2}", text):
         year, month = map(int, text.split("-"))
         if not 2000 <= year <= 2100 or not 1 <= month <= 12:
-            raise ValueError("月份格式不对，请使用「聊天人格手册 2026-11」。")
+            raise ValueError("月份格式不对，请使用「人格分析 2026-11」。")
         start = date(year, month, 1)
         end = date(year + 1, 1, 1) - timedelta(days=1) if month == 12 else date(year, month + 1, 1) - timedelta(days=1)
         label = f"{year} 年 {month} 月"

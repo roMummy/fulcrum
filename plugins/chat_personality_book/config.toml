@@ -1,6 +1,6 @@
 [plugin]
 code = "chat_personality_book"
-display_name = "聊天人格手册"
+display_name = "人格分析"
 plugin_type = "command"
 version = "0.1.1"
 author = "Fulcrum"
@@ -16,7 +16,7 @@ consume_policy = "continue"
 timeout_ms = 180000
 
 [matcher]
-commands = ["聊天人格手册", "人格手册"]
+commands = ["人格分析"]
 require_mention = false
 
 [secrets]

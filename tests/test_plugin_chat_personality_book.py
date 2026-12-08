@@ -82,7 +82,7 @@ def _directory_context():
         chat_type="group",
         message_type="text",
         command_prefix="/",
-        content="聊天人格手册",
+        content="人格分析",
         sender_id="wxid_target_0001",
         conversation_external_id="fictional-group",
         mentioned_self=False,
@@ -98,7 +98,7 @@ def book_env(tmp_path: Path):
     base_time = datetime(2026, 11, 1, 0, 0, tzinfo=SHANGHAI_TZ)
     with platform_session(factory) as db:
         tenant = Tenant(code="book", name="虚构租户", status="active")
-        plugin_row = Plugin(code="chat_personality_book", display_name="聊天人格手册", plugin_type="command")
+        plugin_row = Plugin(code="chat_personality_book", display_name="人格分析", plugin_type="command")
         db.add_all([tenant, plugin_row])
         db.flush()
         bot = Bot(tenant_id=tenant.id, name="虚构机器人", status="running", is_enabled=True)
@@ -284,7 +284,7 @@ def test_renderer_rejects_forged_and_other_speaker_evidence() -> None:
 
 def test_command_matcher_is_limited_to_group_text() -> None:
     class Context:
-        content = "聊天人格手册 2026-11"
+        content = "人格分析 2026-11"
         chat_type = "group"
         message_type = "text"
 
@@ -343,7 +343,7 @@ def test_plugin_end_to_end_counts_image_and_uses_only_stable_target_id(book_env,
                 PluginExecutionRequest(
                     action="execute",
                     config=_config(),
-                    payload={"content": "聊天人格手册 2026-11", "command_name": "聊天人格手册"},
+                    payload={"content": "人格分析 2026-11", "command_name": "人格分析"},
                     context=_context(identity),
                 ),
             )
@@ -426,7 +426,7 @@ def test_forged_live_model_evidence_fails_without_artifact(book_env) -> None:
         with patch.object(plugin.PluginTextGenerationClient, "generate", return_value=_Generated(json.dumps(analysis, ensure_ascii=False))):
             result = plugin.execute_message_action(
                 db,
-                PluginExecutionRequest(action="execute", config=_config(), payload={"content": "聊天人格手册 2026-11"}, context=_context(identity)),
+                PluginExecutionRequest(action="execute", config=_config(), payload={"content": "人格分析 2026-11"}, context=_context(identity)),
             )
     assert result.ok is False
     assert result.output["provider_status"] == "model_evidence_invalid"
@@ -457,7 +457,7 @@ def test_invalid_model_output_uses_stable_reason_without_link(
             PluginExecutionRequest(
                 action="execute",
                 config=_config(),
-                payload={"content": "聊天人格手册 2026-11"},
+                payload={"content": "人格分析 2026-11"},
                 context=_context(identity),
             ),
         )
@@ -490,7 +490,7 @@ def test_image_target_id_is_rejected_as_evidence(book_env) -> None:
                 PluginExecutionRequest(
                     action="execute",
                     config=_config(),
-                    payload={"content": "聊天人格手册 2026-11"},
+                    payload={"content": "人格分析 2026-11"},
                     context=_context(identity),
                 ),
             )
@@ -523,7 +523,7 @@ def test_input_limit_rejects_before_model_call(book_env) -> None:
                 PluginExecutionRequest(
                     action="execute",
                     config=_config(),
-                    payload={"content": "聊天人格手册 2026-11"},
+                    payload={"content": "人格分析 2026-11"},
                     context=_context(identity),
                 ),
             )
@@ -553,7 +553,7 @@ def test_renderer_failure_leaves_no_artifact(book_env, monkeypatch) -> None:
             PluginExecutionRequest(
                 action="execute",
                 config=_config(),
-                payload={"content": "聊天人格手册 2026-11"},
+                payload={"content": "人格分析 2026-11"},
                 context=_context(identity),
             ),
         )
@@ -573,7 +573,7 @@ def test_message_limit_and_model_failure_fail_closed(book_env, monkeypatch) -> N
             PluginExecutionRequest(
                 action="execute",
                 config=_config(max_target_messages=20),
-                payload={"content": "聊天人格手册 2026-11"},
+                payload={"content": "人格分析 2026-11"},
                 context=_context(identity),
             ),
         )
@@ -584,7 +584,7 @@ def test_message_limit_and_model_failure_fail_closed(book_env, monkeypatch) -> N
         with patch.object(plugin, "_generate_analysis", side_effect=TimeoutError("timed out")):
             result = plugin.execute_message_action(
                 db,
-                PluginExecutionRequest(action="execute", config=_config(), payload={"content": "聊天人格手册 2026-11"}, context=_context(identity)),
+                PluginExecutionRequest(action="execute", config=_config(), payload={"content": "人格分析 2026-11"}, context=_context(identity)),
             )
     assert result.ok is False
     assert result.output["provider_status"] == "generation_timeout"
@@ -602,7 +602,7 @@ def test_link_delivery_never_creates_private_notice(book_env, monkeypatch) -> No
                 PluginExecutionRequest(
                     action="execute",
                     config=_config(),
-                    payload={"content": "聊天人格手册 2026-11"},
+                    payload={"content": "人格分析 2026-11"},
                     context=_context(identity),
                 ),
             )

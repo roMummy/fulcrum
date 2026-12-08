@@ -7,10 +7,10 @@ interpretation, not a psychological assessment or diagnosis.
 
 ## Commands
 
-- `聊天人格手册` / `人格手册` - previous complete calendar month
-- `聊天人格手册 YYYY-MM`
-- `聊天人格手册 YYYY-MM-DD YYYY-MM-DD`
-- `聊天人格手册 YYYY`
+- `人格分析` - previous complete calendar month
+- `人格分析 YYYY-MM`
+- `人格分析 YYYY-MM-DD YYYY-MM-DD`
+- `人格分析 YYYY`
 
 The range is inclusive and bounded to 366 days. The command only reads the
 current group conversation and keeps messages whose stable sender ID matches the
