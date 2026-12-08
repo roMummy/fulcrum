@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ from app.services.plugin_runtime.contracts import (
     PluginExecutionRequest,
     PluginExecutionResult,
 )
+from app.services.plugin_runtime.http_client import PluginHttpClient, PluginHttpError
 from app.services.plugin_runtime.rate_limit import PluginRateLimiter
 from app.services.outbound_files import store_outbound_upload
 from app.services.plugin_runtime.replies import link_reply, standard_replies, text_reply
@@ -221,6 +223,7 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
         return _business_error(exc.code, exc.message, status=exc.status)
 
     subject_avatar = _sender_avatar_url(db, context)
+    subject_avatar_data = _avatar_data_uri(subject_avatar)
 
     credentials, credential_error = _resolve_llm(db, config)
     if credential_error is not None:
@@ -242,6 +245,7 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
 
     chat = {
         "subject": subject_name,
+        "subject_avatar": subject_avatar_data,
         "room": room_name,
         "is_group": True,
         "messages": context_messages,
@@ -273,6 +277,10 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
             message=result.message,
             output={**result.output, "reason_code": exc.reason_code},
         )
+
+    if not subject_avatar_data:
+        subject_avatar_data = _type_avatar_data_uri(str(analysis.get("mbti") or ""))
+        chat["subject_avatar"] = subject_avatar_data
 
     try:
         artifact = _render_isolated(chat, analysis, context_messages, target_messages, period)
@@ -481,6 +489,54 @@ def _sender_avatar_url(db: Session, context: PluginExecutionContext) -> str:
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
         return ""
     return avatar
+
+
+def _avatar_data_uri(avatar_url: str) -> str:
+    """下载头像并转为 data URI；手册 CSP 只允许 data:/blob: 图片。"""
+
+    if not avatar_url:
+        return ""
+    try:
+        response = PluginHttpClient().request(
+            "GET",
+            avatar_url,
+            headers={"User-Agent": "Fulcrum/1.0"},
+            connect_timeout_seconds=5.0,
+            total_timeout_seconds=10.0,
+            max_response_bytes=256 * 1024,
+            max_redirects=2,
+        )
+    except PluginHttpError:
+        return ""
+    if response.status_code < 200 or response.status_code >= 300 or not response.body:
+        return ""
+    content_type = str(response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+        return ""
+    encoded = base64.b64encode(response.body).decode("ascii")
+    return f"data:{content_type};base64,{encoded}"
+
+
+def _type_avatar_data_uri(mbti: str) -> str:
+    """没有发送者头像时，用该人格类型的静态插图作为封面头像兜底。"""
+
+    code = str(mbti or "").strip().upper()
+    if not re.fullmatch(r"[EI][NS][TF][JP]", code):
+        return ""
+    asset = Path(__file__).resolve().with_name("assets") / "personality-book.html"
+    try:
+        html = asset.read_text(encoding="utf-8")
+        marker = html.find("window.MBTI_SVG")
+        brace = html.find("{", marker)
+        if marker < 0 or brace < 0:
+            return ""
+        values, _ = json.JSONDecoder().raw_decode(html, brace)
+    except (OSError, ValueError):
+        return ""
+    svg = values.get(code) if isinstance(values, dict) else None
+    if not isinstance(svg, str) or not svg.strip():
+        return ""
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 
 def _generate_analysis(

@@ -195,8 +195,12 @@ def prepare(chat):
     note = ("发言数含非文字消息；字/条仅算文字消息，按 Unicode 码点计数；提问率为含 ?/？ 的消息占比；"
             "表情标记率按常见 Emoji/表情标记识别；连发率为相邻同人且间隔≤60秒的后续消息数/目标发言数。"
             "时间戳不完整时不计算作息/发言天数；全体时间戳不完整时不计算连发率。")
+    # 手册 CSP 只允许 data:/blob: 图片，外部头像必须由插件转成 data URI 后传入。
+    subject_avatar = str(chat.get("subject_avatar") or "").strip()
+    if not re.match(r"^data:image/(?:png|jpeg|webp|gif|svg\+xml);base64,", subject_avatar, re.I):
+        subject_avatar = ""
     view = {
-        "subject": {"name": subject, "avatar": ""}, "room": room, "is_group": is_group,
+        "subject": {"name": subject, "avatar": subject_avatar}, "room": room, "is_group": is_group,
         "bot": {"name": "聊天记录解读", "avatar": ""},
         "generated": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "sampled": total, "timestamp_count": len(stamps), "stat_note": note,
