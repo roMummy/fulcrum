@@ -1637,6 +1637,31 @@ REPLY_MODES = ("plain", "quote", "mention", "both")
 # 由平台负责将回复意图适配到支持的渠道。
 REPLY_MODE_CHANNEL_TYPES = {"wechat_webridge", "wechat_ipad", "wechat_gugatool"}
 DEFAULT_REPLY_MODE = "quote"
+# 回复方式和自动撤回一样属于平台公共发送策略，表单字段独立于插件 schema。
+REPLY_MODE_FORM_FIELD = "delivery__reply_mode"
+
+
+def normalize_reply_mode(value: Any) -> str:
+    """只接受已声明的回复方式；空值表示跟随渠道默认。"""
+
+    mode = str(value or "").strip().lower()
+    return mode if mode in REPLY_MODES else ""
+
+
+def merge_reply_mode_form(config: Mapping[str, Any], form: Mapping[str, Any]) -> dict[str, Any]:
+    """保存插件默认或本群覆盖里的回复方式；未提交该字段时保持现有设置。"""
+
+    merged = dict(config)
+    if REPLY_MODE_FORM_FIELD not in form:
+        return merged
+    raw = str(form.get(REPLY_MODE_FORM_FIELD) or "").strip().lower()
+    if raw and raw not in REPLY_MODES:
+        raise ValueError("回复方式不正确")
+    if raw:
+        merged["reply_mode"] = raw
+    else:
+        merged.pop("reply_mode", None)
+    return merged
 
 
 def _apply_reply_mode(

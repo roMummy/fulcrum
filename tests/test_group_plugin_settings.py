@@ -170,6 +170,54 @@ def test_binding_auto_revoke_form_saves_public_policy_without_plugin_schema_fiel
     assert invalid.status_code == 400 and '最短撤回时间' in invalid.json()['notice']
 
 
+def test_binding_reply_mode_form_saves_public_policy_without_plugin_schema_fields(group_settings_context):
+    """回复方式属于平台公共策略，绑定页不依赖插件清单声明字段。"""
+
+    client, ids = group_settings_context
+    csrf = _login(client, 'operator')
+    response = client.post(f"/plugins/{ids['binding']}/edit", data={
+        'csrf_token':csrf, 'delivery__reply_mode':'mention',
+    }, headers={'X-Requested-With':'fetch'})
+    assert response.status_code == 200, response.text
+    with ids['factory']() as db:
+        config = json.loads(db.get(BotPlugin, ids['binding']).config_json)
+        assert config['reply_mode'] == 'mention'
+        assert config['fortune_image_enabled'] is True and config['min_point'] == 3
+    invalid = client.post(f"/plugins/{ids['binding']}/edit", data={
+        'csrf_token':csrf, 'delivery__reply_mode':'garbage',
+    }, headers={'X-Requested-With':'fetch'})
+    assert invalid.status_code == 400 and '回复方式' in invalid.json()['notice']
+
+
+def test_group_reply_mode_can_override_and_restore_binding_defaults(group_settings_context):
+    """群只保存真正改动的回复方式；恢复默认后重新跟随机器人配置。"""
+
+    client, ids = group_settings_context
+    csrf = _login(client, 'operator')
+    with ids['factory']() as db:
+        binding = db.get(BotPlugin, ids['binding'])
+        config = json.loads(binding.config_json)
+        config['reply_mode'] = 'quote'
+        binding.config_json = json.dumps(config)
+        db.commit()
+    page = client.get(f"/channels/{ids['channel_id']}/chatrooms/{ids['room']}?tab=plugins").text
+    assert 'name="delivery__reply_mode"' in page
+    response = client.post(settings_url(ids), data={
+        'csrf_token':csrf, 'delivery__reply_mode':'mention',
+    }, headers={'X-Requested-With':'fetch'})
+    assert response.status_code == 200, response.text
+    assert response.json()['settings']['config_view']['delivery']['reply_mode'] == 'mention'
+    with ids['factory']() as db:
+        scope = db.scalar(select(GroupPluginScope).where(GroupPluginScope.chatroom_id == ids['room'],
+            GroupPluginScope.bot_plugin_id == ids['binding']))
+        assert json.loads(scope.config_override_json) == {'reply_mode': 'mention'}
+        assert json.loads(db.get(BotPlugin, ids['binding']).config_json)['reply_mode'] == 'quote'
+    reset = client.post(settings_url(ids, '/reset'), data={'csrf_token':csrf}, headers={'X-Requested-With':'fetch'})
+    assert reset.status_code == 200, reset.text
+    assert reset.json()['settings']['config_view']['delivery']['reply_mode'] == 'quote'
+    assert not reset.json()['settings']['config_custom']
+
+
 def test_saving_unchanged_fields_keeps_inheriting_robot_defaults(group_settings_context):
     """完整表单会提交未改过的开关；这些值不能被误记为本群独立覆盖。"""
 

@@ -22,7 +22,10 @@ from app.services.plugin_runtime.proxy import (
 )
 from app.services.message_actions import capabilities
 from app.services.plugin_auto_revoke import CONFIG_KEY, DEFAULT_POLICY, FORM_FIELDS, merge_auto_revoke_form
-from app.services.plugin_directory import SKIP_MESSAGE_PLUGIN_TYPES, get_discovered_plugin
+from app.services.plugin_directory import (
+    REPLY_MODE_FORM_FIELD, SKIP_MESSAGE_PLUGIN_TYPES, get_discovered_plugin,
+    merge_reply_mode_form, normalize_reply_mode,
+)
 from app.services.plugin_scopes import group_plugin_scope_enabled
 from app.services.plugin_schemas import (
     _parse_field_value, _proxy_error_message, build_plugin_config_view, deep_merge_config,
@@ -139,6 +142,7 @@ def group_plugin_settings_view(db: Session, channel: Channel, room: Chatroom, bi
         effective.pop(name, None)
     config_view = build_plugin_config_view(plugin.code if plugin else '', json.dumps(effective, ensure_ascii=False))
     config_view['delivery']['supported'] = capabilities(channel)['revoke']
+    config_view['delivery']['reply_mode'] = normalize_reply_mode(effective.get('reply_mode'))
     # 本群页面只需要可编辑字段，不发送机器人完整配置 JSON 或隐藏的预览副本。
     config_view = {'mode':'schema', 'delivery':config_view['delivery'],
         'fields':[field for field in config_view['fields'] if not field['sensitive']
@@ -267,7 +271,8 @@ def save_group_plugin_settings(db: Session, channel: Channel, room: Chatroom, bi
     editable = {field.name:field for field in schema.fields if not field.sensitive
                 and field.name not in TRIGGER_FIELDS | sensitive | RESERVED_PROXY_KEYS} if schema else {}
     allowed = ({'csrf_token', *FORM_FIELDS.values(), 'group_proxy_mode', 'group_proxy_url',
-                'group_proxy_username', 'group_proxy_password', 'group_proxy_bypass'}
+                'group_proxy_username', 'group_proxy_password', 'group_proxy_bypass',
+                REPLY_MODE_FORM_FIELD}
                | {f'schema__{name}' for name in editable}
                | {f'command__{item["index"]}' for item in view['commands']})
     if view['message_plugin']:
@@ -294,6 +299,7 @@ def save_group_plugin_settings(db: Session, channel: Channel, room: Chatroom, bi
         if f'schema__{name}' in form:
             target[name] = _field_value(field, form[f'schema__{name}'])
     target = merge_auto_revoke_form(target, form)
+    target = merge_reply_mode_form(target, form)
     commands = tuple(item['command'] for item in view['commands'])
     _check_commands(db, channel, room, binding, commands, target)
     # 默认业务命令不必写入映射；这样机器人默认值变化时未覆盖项目仍可继续继承。

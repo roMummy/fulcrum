@@ -1,4 +1,19 @@
 {# 公共发送策略由平台执行，字段不属于某个插件的 schema；隐藏区间仍提交以保留设置。 #}
+<section class="plugin-delivery-settings config-section full-row" data-reply-mode-settings>
+  <h4>回复方式</h4>
+  <div class="config-flow">
+    <label class="config-field config-field-short"><span>群聊回复</span>
+      <select name="delivery__reply_mode">
+        <option value=""{% if not delivery.reply_mode %} selected{% endif %}>跟随渠道默认</option>
+        <option value="plain"{% if delivery.reply_mode == 'plain' %} selected{% endif %}>普通文本</option>
+        <option value="quote"{% if delivery.reply_mode == 'quote' %} selected{% endif %}>引用触发消息</option>
+        <option value="mention"{% if delivery.reply_mode == 'mention' %} selected{% endif %}>@ 触发人</option>
+        <option value="both"{% if delivery.reply_mode == 'both' %} selected{% endif %}>引用并 @</option>
+      </select>
+      <small>仅群聊生效，私聊始终普通文本；支持微桥、iPad 和咕嘎渠道。</small>
+    </label>
+  </div>
+</section>
 <section class="plugin-delivery-settings config-section full-row" data-revoke-settings>
   <h4>回复自动撤回</h4>
   {% if delivery.supported is defined and not delivery.supported %}<p class="field-hint">当前渠道暂不支持自动撤回，可先保存设置。</p>{% endif %}
