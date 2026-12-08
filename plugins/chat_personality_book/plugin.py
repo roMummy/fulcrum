@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time as datetime_time, timedelta
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from sqlalchemy.orm import Session
 
@@ -220,6 +220,8 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
     except _BookInputError as exc:
         return _business_error(exc.code, exc.message, status=exc.status)
 
+    subject_avatar = _sender_avatar_url(db, context)
+
     credentials, credential_error = _resolve_llm(db, config)
     if credential_error is not None:
         return credential_error
@@ -302,7 +304,12 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
                     text_reply(
                         f"{period.label}聊天人格手册已生成，共 {len(target_messages)} 条本人发言。"
                     ),
-                    link_reply(url=book_url, title=title[:200], description=description[:1000]),
+                    link_reply(
+                        url=book_url,
+                        title=title[:200],
+                        description=description[:1000],
+                        thumb_url=subject_avatar,
+                    ),
                 ],
                 max_count=2,
             ),
@@ -436,6 +443,44 @@ def _read_target_messages(
             target_messages.append(normalized)
 
     return context_messages, target_messages, room_name, subject_name
+
+
+def _sender_avatar_url(db: Session, context: PluginExecutionContext) -> str:
+    """读取发送者在群成员资料中的头像，供链接卡片缩略图使用。"""
+
+    from app.models.entities import Chatroom, ChatroomMember, Conversation
+    from sqlalchemy import select
+
+    conversation = db.get(Conversation, int(context.conversation_id or 0))
+    sender_id = str(context.sender_id or "").strip()
+    if conversation is None or not sender_id or conversation.channel_id is None:
+        return ""
+    chatroom = db.scalar(
+        select(Chatroom).where(
+            Chatroom.channel_id == int(conversation.channel_id),
+            Chatroom.bot_id == int(conversation.bot_id),
+            Chatroom.external_id == str(conversation.external_id or ""),
+        )
+    )
+    if chatroom is None:
+        return ""
+    member = db.scalar(
+        select(ChatroomMember).where(
+            ChatroomMember.chatroom_id == int(chatroom.id),
+            ChatroomMember.member_external_id == sender_id,
+        )
+    )
+    if member is None or not member.extra_json:
+        return ""
+    try:
+        extra = json.loads(member.extra_json)
+    except (TypeError, ValueError):
+        return ""
+    avatar = str(extra.get("avatar_url") or extra.get("avatar") or "").strip()
+    parsed = urlsplit(avatar)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return ""
+    return avatar
 
 
 def _generate_analysis(
