@@ -1635,7 +1635,7 @@ def _build_auto_outbound_payloads(
 # 回复方式：plain 普通文本；quote 引用触发消息；mention @触发人；both 引用并 @。
 REPLY_MODES = ("plain", "quote", "mention", "both")
 # 由平台负责将回复意图适配到支持的渠道。
-REPLY_MODE_CHANNEL_TYPES = {"wechat_webridge", "wechat_ipad"}
+REPLY_MODE_CHANNEL_TYPES = {"wechat_webridge", "wechat_ipad", "wechat_gugatool"}
 DEFAULT_REPLY_MODE = "quote"
 
 
@@ -1662,6 +1662,8 @@ def _apply_reply_mode(
         return payloads
     message = context.normalized_event.get("message") if isinstance(context.normalized_event, Mapping) else None
     message = message if isinstance(message, Mapping) else {}
+    details = context.normalized_event.get("details") if isinstance(context.normalized_event, Mapping) else None
+    details = details if isinstance(details, Mapping) else {}
     quote_id = _coerce_optional_text(message.get("external_message_id"))
     sender_id = _coerce_optional_text(context.sender_id)
     for index, item in enumerate(payloads):
@@ -1673,6 +1675,24 @@ def _apply_reply_mode(
                 updated["reply_to_id"] = context.message_id
             if mode in ("mention", "both") and sender_id:
                 updated["at"] = sender_id
+                updated["content"] = f"@{message.get('sender_name') or sender_id} {updated.get('content') or ''}"
+            payloads[index] = updated
+            break
+        if context.channel_type == "wechat_gugatool":
+            # 手机端引用只认本地/服务端消息 ID;事件 UUID 不能当引用编号。
+            quote_local_id = _coerce_int(details.get("local_message_id"), 0)
+            quote_msg_svr_id = _coerce_int(details.get("server_message_id"), 0)
+            quoted = False
+            if mode in ("quote", "both") and (quote_local_id or quote_msg_svr_id):
+                if quote_local_id:
+                    updated["quote_local_id"] = quote_local_id
+                if quote_msg_svr_id:
+                    updated["quote_msg_svr_id"] = quote_msg_svr_id
+                quoted = True
+            if sender_id and (mode == "mention" or (mode == "both" and not quoted)):
+                updated["at"] = sender_id
+            elif mode == "both" and sender_id:
+                # send_quote 不能同时带 @,both 降级为引用 + 正文内联 @昵称。
                 updated["content"] = f"@{message.get('sender_name') or sender_id} {updated.get('content') or ''}"
             payloads[index] = updated
             break

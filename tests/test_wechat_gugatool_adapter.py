@@ -30,6 +30,27 @@ def _conversation(external_id: str = "wxid_peer") -> Conversation:
     return Conversation(bot_id=1, channel_id=1, external_id=external_id, chat_type="direct")
 
 
+def _reply_context(chat_type: str = "group", config: dict | None = None, details: dict | None = None):
+    """构造回复方式测试用的最小插件上下文。"""
+
+    from app.services.plugin_directory import DirectoryPluginContext
+
+    return DirectoryPluginContext(
+        plugin_code="demo", binding_id=1, bot_id=1, channel_id=1,
+        channel_type="wechat_gugatool", chat_type=chat_type, message_type="text",
+        command_prefix="/", content="在吗", sender_id="wxid_member",
+        conversation_external_id="123456@chatroom", mentioned_self=False,
+        binding_config=config or {},
+        normalized_event={
+            "message": {"external_message_id": "event-1", "sender_name": "张三"},
+            "details": details if details is not None else {
+                "local_message_id": 1097,
+                "server_message_id": 2773629253319918141,
+            },
+        },
+    )
+
+
 def test_link_caption_survives_plugin_field_mapping(monkeypatch):
     adapter = WechatGugatoolAdapter()
     monkeypatch.setattr(adapter, "_queued_result", lambda *args: args[-1])
@@ -716,6 +737,65 @@ def test_mention_list_becomes_comma_separated_at_targets(monkeypatch) -> None:
 
     assert captured["command_name"] == "send_text"
     assert captured["params"]["at"] == "wxid_a,wxid_b"
+
+
+def test_reply_mode_quotes_with_phone_message_ids_for_gugatool_group() -> None:
+    """群聊默认引用触发消息,引用编号用手机端本地/服务端 ID。"""
+
+    from app.services.plugin_directory import _apply_reply_mode
+
+    payload = _apply_reply_mode(_reply_context(), {}, [{"message_type": "text", "content": "收到"}])
+
+    assert payload[0]["quote_local_id"] == 1097
+    assert payload[0]["quote_msg_svr_id"] == 2773629253319918141
+    assert "at" not in payload[0]
+
+
+def test_reply_mode_mention_sets_at_target_for_gugatool_group() -> None:
+    from app.services.plugin_directory import _apply_reply_mode
+
+    payload = _apply_reply_mode(
+        _reply_context(), {"reply_mode": "mention"}, [{"message_type": "text", "content": "收到"}]
+    )
+
+    assert payload[0]["at"] == "wxid_member"
+    assert "quote_local_id" not in payload[0]
+    assert "quote_msg_svr_id" not in payload[0]
+
+
+def test_reply_mode_both_degrades_to_quote_with_inline_mention() -> None:
+    """手机端 send_quote 不能同时带 @,both 降级为引用 + 正文内联 @昵称。"""
+
+    from app.services.plugin_directory import _apply_reply_mode
+
+    payload = _apply_reply_mode(
+        _reply_context(), {"reply_mode": "both"}, [{"message_type": "text", "content": "收到"}]
+    )
+
+    assert payload[0]["quote_local_id"] == 1097
+    assert payload[0]["content"] == "@张三 收到"
+    assert "at" not in payload[0]
+
+
+def test_reply_mode_both_falls_back_to_mention_without_phone_ids() -> None:
+    """历史消息没有手机端消息 ID 时无法引用,退化成真正的 @。"""
+
+    from app.services.plugin_directory import _apply_reply_mode
+
+    payload = _apply_reply_mode(
+        _reply_context(details={}), {"reply_mode": "both"}, [{"message_type": "text", "content": "收到"}]
+    )
+
+    assert payload[0]["at"] == "wxid_member"
+    assert "quote_local_id" not in payload[0]
+
+
+def test_reply_mode_ignored_for_gugatool_direct_chat() -> None:
+    from app.services.plugin_directory import _apply_reply_mode
+
+    base = [{"message_type": "text", "content": "收到"}]
+
+    assert _apply_reply_mode(_reply_context(chat_type="direct"), {}, [dict(base[0])]) == base
 
 
 def test_quote_message_becomes_quote_with_quote_payload() -> None:
