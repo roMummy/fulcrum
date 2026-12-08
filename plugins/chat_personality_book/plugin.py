@@ -118,13 +118,17 @@ class RenderArtifact:
 
 def _load_engine():
     package_dir = Path(__file__).resolve().with_name("engine") / "chat_personality_book"
-    module_name = "chat_personality_book_engine"
+    init_path = package_dir / "__init__.py"
+    # The platform creates a new plugin module after a package upgrade, but the
+    # old engine may already be cached in this process. Key the engine by its
+    # source digest so upgrades load new code and rollback can load the old code.
+    module_name = _engine_module_name(package_dir)
     existing = sys.modules.get(module_name)
     if existing is not None:
         return existing
     spec = importlib.util.spec_from_file_location(
         module_name,
-        package_dir / "__init__.py",
+        init_path,
         submodule_search_locations=[str(package_dir)],
     )
     if spec is None or spec.loader is None:
@@ -133,6 +137,16 @@ def _load_engine():
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _engine_module_name(package_dir: Path) -> str:
+    """Return one engine slot per content digest without changing public loading."""
+
+    digest = hashlib.sha256()
+    for source_path in sorted(package_dir.glob("*.py")):
+        digest.update(source_path.name.encode("utf-8"))
+        digest.update(source_path.read_bytes())
+    return f"chat_personality_book_engine_{digest.hexdigest()[:16]}"
 
 
 _engine = _load_engine()

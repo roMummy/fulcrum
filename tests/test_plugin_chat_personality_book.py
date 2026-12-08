@@ -3,6 +3,7 @@ from __future__ import annotations
 import html as html_lib
 import importlib.util
 import json
+import shutil
 import sys
 from datetime import date, datetime, timedelta
 from dataclasses import replace
@@ -207,6 +208,21 @@ def _config(**overrides) -> dict:
     }
     values.update(overrides)
     return values
+
+
+def _load_plugin_copy(package_dir: Path, module_name: str):
+    if not package_dir.exists():
+        shutil.copytree(PLUGIN_ROOT, package_dir, ignore=shutil.ignore_patterns("__pycache__"))
+    spec = importlib.util.spec_from_file_location(
+        module_name,
+        package_dir / "plugin.py",
+        submodule_search_locations=[str(package_dir)],
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _analysis_with_ids(message_ids: dict[str, int]) -> dict:
@@ -611,3 +627,41 @@ def test_manifest_is_default_disabled_and_has_no_private_delivery_flag() -> None
     manifest = tomllib.loads((PLUGIN_ROOT / "config.toml").read_text(encoding="utf-8"))
     assert manifest["plugin"]["default_enabled"] is False
     assert "delivery_enabled" not in manifest["runtime"]
+
+
+def test_engine_cache_key_tracks_content_for_upgrade_and_rollback(tmp_path: Path) -> None:
+    old_dir = tmp_path / "old" / "chat_personality_book"
+    new_dir = tmp_path / "new" / "chat_personality_book"
+    old = _load_plugin_copy(old_dir, "hot_upgrade_old_plugin")
+    new = _load_plugin_copy(new_dir, "hot_upgrade_new_plugin")
+    assert old._engine.__name__ == new._engine.__name__
+    (new_dir / "engine" / "chat_personality_book" / "__init__.py").write_text(
+        (new_dir / "engine" / "chat_personality_book" / "__init__.py").read_text(encoding="utf-8")
+        + "\n# 0.1.1 test marker\n",
+        encoding="utf-8",
+    )
+    upgraded = _load_plugin_copy(new_dir, "hot_upgrade_upgraded_plugin")
+    assert upgraded._engine.__name__ != old._engine.__name__
+    (new_dir / "engine" / "chat_personality_book" / "__init__.py").write_text(
+        (old_dir / "engine" / "chat_personality_book" / "__init__.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    rollback = _load_plugin_copy(new_dir, "hot_upgrade_rollback_plugin")
+    assert rollback._engine.__name__ == old._engine.__name__
+
+
+def test_upgrade_ignores_legacy_fixed_engine_module(tmp_path: Path) -> None:
+    legacy = object()
+    previous = sys.modules.get("chat_personality_book_engine")
+    sys.modules["chat_personality_book_engine"] = legacy
+    try:
+        package_dir = tmp_path / "new" / "chat_personality_book"
+        upgraded = _load_plugin_copy(package_dir, "hot_upgrade_legacy_cache_plugin")
+        assert upgraded._engine is not legacy
+        assert upgraded._engine.__name__.startswith("chat_personality_book_engine_")
+        assert sys.modules["chat_personality_book_engine"] is legacy
+    finally:
+        if previous is None:
+            sys.modules.pop("chat_personality_book_engine", None)
+        else:
+            sys.modules["chat_personality_book_engine"] = previous

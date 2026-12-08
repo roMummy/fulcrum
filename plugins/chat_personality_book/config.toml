@@ -2,7 +2,7 @@
 code = "chat_personality_book"
 display_name = "聊天人格手册"
 plugin_type = "command"
-version = "0.1.0"
+version = "0.1.1"
 author = "Fulcrum"
 description = "把本人选定时段的聊天发言整理成可离线翻阅、带原话依据的 14 页 HTML 手册。"
 default_enabled = false
