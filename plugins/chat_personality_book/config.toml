@@ -36,7 +36,6 @@ max_target_messages = 500
 max_context_messages = 20000
 max_period_days = 366
 max_input_chars = 100000
-delivery_enabled = false
 
 [[config.fields]]
 key = "use_platform_ai"
@@ -111,7 +110,6 @@ default = 20
 min = 5
 max = 500
 group = "数据边界"
-
 [[config.fields]]
 key = "max_target_messages"
 label = "最多本人发言数"
@@ -149,11 +147,3 @@ min = 10000
 max = 500000
 hint = "只统计本人发言的序列化材料；超过上限时不调用模型。"
 group = "数据边界"
-
-[[config.fields]]
-key = "delivery_enabled"
-label = "启用受控私密领取"
-kind = "bool"
-default = false
-hint = "首版保留关闭；只有主应用补齐领取归属与到期清理后才能打开。"
-group = "交付"

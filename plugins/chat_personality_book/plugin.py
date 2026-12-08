@@ -13,9 +13,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, time as datetime_time, timedelta
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import quote
 
 from sqlalchemy.orm import Session
 
+from app.core.settings import settings
 from app.core.time import now_shanghai
 from app.services.plugin_runtime.contracts import (
     PluginExecutionContext,
@@ -23,7 +25,8 @@ from app.services.plugin_runtime.contracts import (
     PluginExecutionResult,
 )
 from app.services.plugin_runtime.rate_limit import PluginRateLimiter
-from app.services.plugin_runtime.replies import standard_replies, text_reply
+from app.services.outbound_files import store_outbound_upload
+from app.services.plugin_runtime.replies import link_reply, standard_replies, text_reply
 from app.services.plugin_runtime.text_generation import (
     PluginTextGenerationClient,
     PluginTextGenerationError,
@@ -68,7 +71,6 @@ class BookConfig:
     max_context_messages: int
     max_period_days: int
     max_input_chars: int
-    delivery_enabled: bool
 
 
 @dataclass(frozen=True)
@@ -151,7 +153,6 @@ def execute_action(request: PluginExecutionRequest) -> PluginExecutionResult:
             message="聊天人格手册插件已就绪。",
             output={
                 "commands": list(DEFAULT_COMMANDS),
-                "delivery_enabled": _as_bool(request.config.get("delivery_enabled"), default=False),
                 "render_only": True,
             },
         )
@@ -159,7 +160,7 @@ def execute_action(request: PluginExecutionRequest) -> PluginExecutionResult:
 
 
 def execute_message_action(db: Session, request: PluginExecutionRequest) -> PluginExecutionResult:
-    """Generate, validate, and securely discard the artifact when delivery is disabled."""
+    """Generate, validate, store, and return a sandboxed inline report link."""
 
     if request.action != "execute":
         return execute_action(request)
@@ -234,29 +235,64 @@ def execute_message_action(db: Session, request: PluginExecutionRequest) -> Plug
         return _business_error("render_failed", "手册未通过完整性校验，未生成文件。")
 
     receipt = _artifact_receipt(artifact)
-    if not config.delivery_enabled:
-        return PluginExecutionResult(
-            ok=True,
-            status="completed",
-            message="聊天人格手册已生成并通过完整性校验；当前未开放私密领取。",
-            output={
-                "provider_status": "render_ready_delivery_disabled",
-                "delivery_status": "disabled",
-                "period": period.label,
-                **receipt,
-                "replies": standard_replies([
+    published = _publish_book(artifact, context)
+    if isinstance(published, PluginExecutionResult):
+        return published
+    book_url, file_name = published
+    title = f"{subject_name}的聊天人格手册"
+    description = f"{period.label} · 本人发言 {len(target_messages)} 条 · 暂定解读"
+    return PluginExecutionResult(
+        ok=True,
+        status="completed",
+        message="聊天人格手册已生成。",
+        output={
+            "provider_status": "completed",
+            "delivery_status": "shared_link",
+            "period": period.label,
+            "report_url": book_url,
+            "file_name": file_name,
+            **receipt,
+            "replies": standard_replies(
+                [
                     text_reply(
-                        "聊天人格手册已生成并通过完整性校验。"
-                        "当前版本尚未开放受控私密领取，报告已安全清理，没有生成公开链接。"
-                    )
-                ]),
-            },
-        )
-
-    return _business_error(
-        "delivery_not_ready",
-        "受控私密领取尚未接入，未生成公开下载链接。",
+                        f"{period.label}聊天人格手册已生成，共 {len(target_messages)} 条本人发言。"
+                    ),
+                    link_reply(url=book_url, title=title[:200], description=description[:1000]),
+                ],
+                max_count=2,
+            ),
+        },
     )
+
+
+def _publish_book(
+    artifact: RenderArtifact,
+    context: PluginExecutionContext,
+) -> tuple[str, str] | PluginExecutionResult:
+    """Store the single-file HTML and return an inline, sandboxed link."""
+
+    base = str(settings.public_base_url or "").strip().rstrip("/")
+    if not base:
+        return _business_error("public_base_url_required", "平台尚未配置公共访问地址，暂时无法交付手册。")
+    if int(context.channel_id or 0) <= 0:
+        return _business_error("channel_required", "当前会话缺少渠道信息，暂时无法交付手册。")
+    file_name = artifact.file_name
+    try:
+        stored = store_outbound_upload(
+            tenant_id=int(context.tenant_id),
+            channel_id=int(context.channel_id),
+            file_name=file_name,
+            content=artifact.html.encode("utf-8"),
+            content_type="text/html; charset=utf-8",
+            message_type="file",
+        )
+    except Exception:  # noqa: BLE001 - storage failure must not expose internals
+        return _business_error("report_store_failed", "手册保存失败，请稍后重试。")
+    url = (
+        f"{base}/annual-reports/{int(context.channel_id)}/"
+        f"{stored['share_id']}/{quote(str(stored['file_name']), safe='')}"
+    )
+    return url, str(stored["file_name"])
 
 
 def _read_target_messages(
@@ -639,7 +675,6 @@ def _load_config(raw_config: Mapping[str, Any]) -> BookConfig:
         max_context_messages=_bounded_int(raw.get("max_context_messages"), 20000, 1000, 20000),
         max_period_days=_bounded_int(raw.get("max_period_days"), 366, 1, 366),
         max_input_chars=_bounded_int(raw.get("max_input_chars"), 100000, 10000, 500000),
-        delivery_enabled=_as_bool(raw.get("delivery_enabled"), default=False),
     )
 
 

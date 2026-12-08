@@ -28,9 +28,10 @@ command sender. Display-name collisions do not merge two people.
   escapes all chat text before embedding it as JSON.
 - Generated HTML is held in a task-isolated temporary directory only long enough
   to validate its size, page structure, and digest. Failure cleans the directory.
-- The initial candidate does not publish a download URL. Controlled owner-only
-  retrieval and expiry cleanup require a platform route and are intentionally
-  separate from this renderer integration.
+- Successful generation stores the single HTML file as a tenant outbound asset and
+  replies in the originating group with one standard link card. The link uses the
+  existing sandboxed inline report route; link sharing, expiry enforcement and
+  artifact deletion must still be reviewed before a real-data trial.
 
 ## Standalone rendering
 

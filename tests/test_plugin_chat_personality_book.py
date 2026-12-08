@@ -24,6 +24,7 @@ from app.services.plugin_runtime.contracts import (
     PluginExecutionRequest,
     PluginExecutionResult,
 )
+from app.models.entities import TaskJob
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = PROJECT_ROOT / "plugins" / "chat_personality_book"
@@ -203,7 +204,6 @@ def _config(**overrides) -> dict:
         "max_context_messages": 20000,
         "max_period_days": 366,
         "max_input_chars": 100000,
-        "delivery_enabled": False,
     }
     values.update(overrides)
     return values
@@ -307,8 +307,10 @@ def test_renderer_escapes_script_breakout_and_preserves_exact_quote() -> None:
     assert html_lib.escape(payload) not in page
 
 
-def test_plugin_end_to_end_counts_image_and_uses_only_stable_target_id(book_env) -> None:
+def test_plugin_end_to_end_counts_image_and_uses_only_stable_target_id(book_env, monkeypatch) -> None:
     factory, identity = book_env
+    from app.core.settings import settings
+    monkeypatch.setattr(settings, "public_base_url", "https://fulcrum.example.test")
     generated = json.dumps(_analysis_with_ids(identity["message_ids"]), ensure_ascii=False)
     limiter_patch = {
         "allowed": True,
@@ -332,13 +334,18 @@ def test_plugin_end_to_end_counts_image_and_uses_only_stable_target_id(book_env)
     assert isinstance(result, PluginExecutionResult)
     assert result.ok, result
     assert result.status == "completed"
-    assert result.output["provider_status"] == "render_ready_delivery_disabled"
-    assert result.output["delivery_status"] == "disabled"
+    assert result.output["provider_status"] == "completed"
+    assert result.output["delivery_status"] == "shared_link"
     assert result.output["target_message_count"] == 51
     assert result.output["context_message_count"] == 62
     assert result.output["page_count"] == 14
     assert result.output["size_bytes"] > 2_000_000
-    assert "url" not in result.output and "report_url" not in result.output
+    assert result.output["report_url"].startswith("https://fulcrum.example.test/annual-reports/")
+    replies = result.output["replies"]
+    assert [item["type"] for item in replies] == ["text", "link"]
+    assert len(replies) == 2
+    assert "private_notice" not in result.output
+    assert replies[1]["url"] == result.output["report_url"]
     assert len(result.output["sha256"]) == 64
 
 
@@ -495,8 +502,10 @@ def test_message_limit_and_model_failure_fail_closed(book_env, monkeypatch) -> N
     assert result.output["provider_status"] == "generation_timeout"
 
 
-def test_delivery_flag_cannot_fall_back_to_public_link(book_env) -> None:
+def test_link_delivery_never_creates_private_notice(book_env, monkeypatch) -> None:
     factory, identity = book_env
+    from app.core.settings import settings
+    monkeypatch.setattr(settings, "public_base_url", "https://fulcrum.example.test")
     generated = json.dumps(_analysis_with_ids(identity["message_ids"]), ensure_ascii=False)
     with tenant_scope(identity["tenant_id"]), tenant_session(factory) as db:
         with patch.object(plugin.PluginTextGenerationClient, "generate", return_value=_Generated(generated)):
@@ -504,11 +513,29 @@ def test_delivery_flag_cannot_fall_back_to_public_link(book_env) -> None:
                 db,
                 PluginExecutionRequest(
                     action="execute",
-                    config=_config(delivery_enabled=True),
+                    config=_config(),
                     payload={"content": "聊天人格手册 2026-11"},
                     context=_context(identity),
                 ),
             )
-    assert result.ok is False
-    assert result.output["provider_status"] == "delivery_not_ready"
-    assert "http" not in json.dumps(result.output, ensure_ascii=False).lower()
+    assert result.ok is True
+    assert result.output["provider_status"] == "completed"
+    assert [item["type"] for item in result.output["replies"]] == ["text", "link"]
+    from app.services.plugin_directory import _build_auto_outbound_payloads
+    payloads = _build_auto_outbound_payloads(_directory_context(), result.output)
+    # Telegram's directory adapter converts the standard link card to readable text.
+    # The plugin contract remains exactly one text plus one link card; no attachment
+    # or private direct-conversation task is created by this plugin.
+    assert [item["message_type"] for item in payloads] == ["text", "text"]
+    assert result.output["report_url"] in payloads[-1]["content"]
+    assert all(item["message_type"] not in {"file", "video"} for item in payloads)
+    with tenant_scope(identity["tenant_id"]), tenant_session(factory) as audit_db:
+        assert audit_db.query(TaskJob).filter(TaskJob.related_type == "personality_book_task").count() == 0
+        assert audit_db.query(Conversation).filter(Conversation.chat_type == "direct").count() == 0
+
+
+def test_manifest_is_default_disabled_and_has_no_private_delivery_flag() -> None:
+    import tomllib
+    manifest = tomllib.loads((PLUGIN_ROOT / "config.toml").read_text(encoding="utf-8"))
+    assert manifest["plugin"]["default_enabled"] is False
+    assert "delivery_enabled" not in manifest["runtime"]
