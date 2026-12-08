@@ -1,0 +1,159 @@
+[plugin]
+code = "chat_personality_book"
+display_name = "聊天人格手册"
+plugin_type = "command"
+version = "0.1.0"
+author = "Fulcrum"
+description = "把本人选定时段的聊天发言整理成可离线翻阅、带原话依据的 14 页 HTML 手册。"
+default_enabled = false
+
+[capability]
+channel_types = ["wechat_ipad", "wechat_winauto", "telegram", "openclaw", "simulator", "workwechat", "wechat_webridge", "wechat_gugatool"]
+chat_types = ["group"]
+message_types = ["text"]
+priority = 112
+consume_policy = "continue"
+timeout_ms = 180000
+
+[matcher]
+commands = ["聊天人格手册", "人格手册"]
+require_mention = false
+
+[secrets]
+fields = ["llm_api_key"]
+
+[runtime]
+use_platform_ai = true
+llm_api_base = ""
+llm_api_key = ""
+llm_model = ""
+llm_api_protocol = "chat_completions"
+llm_timeout_seconds = 90
+temperature = 0.4
+max_tokens = 5000
+min_target_messages = 20
+max_target_messages = 500
+max_context_messages = 20000
+max_period_days = 366
+max_input_chars = 100000
+delivery_enabled = false
+
+[[config.fields]]
+key = "use_platform_ai"
+label = "使用平台 AI 配置"
+kind = "bool"
+default = true
+hint = "优先使用平台已启用的 AI 供应商；关闭后才使用下面的插件模型配置。"
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_base"
+label = "插件模型 API 地址"
+kind = "url"
+default = ""
+placeholder = "https://api.example.com/v1"
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_key"
+label = "插件模型 API Key"
+kind = "secret"
+group = "模型"
+
+[[config.fields]]
+key = "llm_model"
+label = "插件模型名称"
+kind = "text"
+default = ""
+placeholder = "gpt-4o-mini"
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_protocol"
+label = "插件模型 API 协议"
+kind = "select"
+options = [{ value = "chat_completions", label = "Chat Completions" }, { value = "responses", label = "Responses API" }]
+default = "chat_completions"
+group = "模型"
+
+[[config.fields]]
+key = "llm_timeout_seconds"
+label = "单次模型等待时间（秒）"
+kind = "number"
+default = 90
+min = 30
+max = 180
+group = "模型"
+
+[[config.fields]]
+key = "temperature"
+label = "生成温度"
+kind = "number"
+default = 0.4
+min = 0
+max = 1.5
+group = "模型"
+
+[[config.fields]]
+key = "max_tokens"
+label = "单次最大输出 Token"
+kind = "number"
+default = 5000
+min = 1200
+max = 8000
+group = "模型"
+
+[[config.fields]]
+key = "min_target_messages"
+label = "最少本人发言数"
+kind = "number"
+default = 20
+min = 5
+max = 500
+group = "数据边界"
+
+[[config.fields]]
+key = "max_target_messages"
+label = "最多本人发言数"
+kind = "number"
+default = 500
+min = 20
+max = 5000
+group = "数据边界"
+
+[[config.fields]]
+key = "max_context_messages"
+label = "最多读取群消息数"
+kind = "number"
+default = 20000
+min = 1000
+max = 20000
+hint = "超过上限时整次任务失败，不静默截断。"
+group = "数据边界"
+
+[[config.fields]]
+key = "max_period_days"
+label = "最长统计天数"
+kind = "number"
+default = 366
+min = 1
+max = 366
+group = "数据边界"
+
+[[config.fields]]
+key = "max_input_chars"
+label = "模型输入字符上限"
+kind = "number"
+default = 100000
+min = 10000
+max = 500000
+hint = "只统计本人发言的序列化材料；超过上限时不调用模型。"
+group = "数据边界"
+
+[[config.fields]]
+key = "delivery_enabled"
+label = "启用受控私密领取"
+kind = "bool"
+default = false
+hint = "首版保留关闭；只有主应用补齐领取归属与到期清理后才能打开。"
+group = "交付"
