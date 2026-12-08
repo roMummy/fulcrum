@@ -39,7 +39,7 @@ def test_sync_mentions_and_server_id_are_independent_of_event_key():
     assert own["details"]["direction"] == "out" and not own["details"]["mentioned_self"]
 
 
-def test_plugin_quote_uses_local_trigger_and_is_the_default():
+def test_plugin_quote_uses_local_trigger_without_changing_plain_replies():
     from app.services.plugin_directory import DirectoryPluginContext, _build_auto_outbound_payloads
 
     ctx = DirectoryPluginContext(plugin_code="example", binding_id=1, bot_id=1, channel_id=2,
@@ -48,10 +48,9 @@ def test_plugin_quote_uses_local_trigger_and_is_the_default():
                                  conversation_external_id="room@chatroom", mentioned_self=False,
                                  normalized_event={"message": {"external_message_id": "event-42"}})
     plain = {"message_type": "text", "content": "pong"}
-    assert _build_auto_outbound_payloads(ctx, {"reply_text": "pong"}) == [{**plain, "reply_to_id": 7}]
-    assert _build_auto_outbound_payloads(ctx, {"reply_text": "pong", "reply_mode": "plain"}) == [plain]
-    assert _build_auto_outbound_payloads(ctx, {"reply_text": "pong", "reply_mode": "both"}) == [
-        {**plain, "reply_to_id": 7, "content": "@alice pong"}]
+    assert _build_auto_outbound_payloads(ctx, {"reply_text": "pong"}) == [plain]
+    assert _build_auto_outbound_payloads(ctx, {"reply_text": "pong", "reply_mode": "quote"}) == [
+        {**plain, "reply_to_id": 7}]
 
 
 def test_ipad_874_contract_locks_verified_source_and_default_address() -> None:

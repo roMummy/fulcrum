@@ -4,13 +4,13 @@
   <div class="config-flow">
     <label class="config-field config-field-short"><span>群聊回复</span>
       <select name="delivery__reply_mode">
-        <option value=""{% if not delivery.reply_mode %} selected{% endif %}>默认（引用触发消息）</option>
+        <option value=""{% if not delivery.reply_mode %} selected{% endif %}>跟随渠道默认</option>
         <option value="plain"{% if delivery.reply_mode == 'plain' %} selected{% endif %}>普通文本</option>
         <option value="quote"{% if delivery.reply_mode == 'quote' %} selected{% endif %}>引用触发消息</option>
         <option value="mention"{% if delivery.reply_mode == 'mention' %} selected{% endif %}>@ 触发人</option>
         <option value="both"{% if delivery.reply_mode == 'both' %} selected{% endif %}>引用并 @</option>
       </select>
-      <small>仅群聊生效，私聊始终普通文本；默认所有支持的渠道都引用触发消息。</small>
+      <small>仅群聊生效，私聊始终普通文本；咕嘎和微桥默认引用触发消息。</small>
     </label>
   </div>
 </section>
