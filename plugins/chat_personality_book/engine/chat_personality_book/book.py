@@ -23,6 +23,14 @@ STACKS = {
 }
 EMOJI = re.compile(r"[\U0001F000-\U0001FAFF☀-➿]|\[(?:表情|动画表情|微笑|强|赞|捂脸|笑哭|大笑|呲牙|色|流泪|鼓掌|握手|抱拳|爱心|玫瑰|偷笑|委屈|害羞|发呆|疑问|惊讶|OK)\]")
 KINDS = {"text": "文字", "image": "图片", "video": "视频", "audio": "语音", "file": "文件", "emoji": "表情"}
+
+
+class AnalysisSchemaError(ValueError):
+    """Model analysis does not satisfy the renderer schema."""
+
+
+class AnalysisEvidenceError(AnalysisSchemaError):
+    """Analysis cites a message that is not valid target-speaker text evidence."""
 # 高频词统计用的停用片段：只影响展示，不改变任何消息内容。
 STOP_WORDS = set("""
 的 了 我 你 他 她 它 我们 你们 他们 这 那 这个 那个 就 都 也 还 是 不 在 有 和 与 及 或
@@ -104,13 +112,13 @@ def save(path, content):
 
 def text(value, field, maximum=1000):
     if not isinstance(value, str) or not value.strip() or len(value) > maximum:
-        raise ValueError(f"{field}: expected nonempty text, at most {maximum} characters")
+        raise AnalysisSchemaError(f"{field}: expected nonempty text, at most {maximum} characters")
     return value
 
 
 def sequence(value, field, minimum, maximum):
     if not isinstance(value, list) or not minimum <= len(value) <= maximum:
-        raise ValueError(f"{field}: expected {minimum}..{maximum} items")
+        raise AnalysisSchemaError(f"{field}: expected {minimum}..{maximum} items")
     return value
 
 
@@ -216,10 +224,10 @@ def assemble(chat, analysis):
     people = {item["code"]: item for item in catalog["family"]}
     mbti = analysis.get("mbti")
     if mbti not in STACKS:
-        raise ValueError("mbti: expected one of the 16 uppercase type codes")
+        raise AnalysisSchemaError("mbti: expected one of the 16 uppercase type codes")
     variant = analysis.get("variant")
     if variant not in (None, "A", "T"):
-        raise ValueError("variant: expected null, A or T")
+        raise AnalysisSchemaError("variant: expected null, A or T")
     result = {"mbti": mbti, "variant": variant or "", "full_code": mbti + ("-" + variant if variant else "")}
     for key, limit in {"nickname": 16, "headline": 40, "summary": 240, "voice_line": 80, "letter": 300}.items():
         result[key] = text(analysis.get(key), key, limit)
@@ -231,10 +239,10 @@ def assemble(chat, analysis):
         out = []
         for ident in sequence(ids, "evidence ids", 0, 2):
             if not isinstance(ident, str) or ident not in messages:
-                raise ValueError(f"Evidence id not in target speaker's messages: {ident!r}")
+                raise AnalysisEvidenceError(f"Evidence id not in target speaker's messages: {ident!r}")
             item = messages[ident]
             if item["kind"] != "text" or not item["text"].strip():
-                raise ValueError(f"Evidence must reference nonempty text: {ident}")
+                raise AnalysisEvidenceError(f"Evidence must reference nonempty text: {ident}")
             stamp = timestamp(item["timestamp"])
             out.append({"id": ident, "text": item["text"],
                         "date": stamp.date().isoformat() if stamp else "时间未知",
@@ -247,15 +255,15 @@ def assemble(chat, analysis):
         axis = dict(catalog["axes_meta"][key])
         pct = raw.get("left_pct")
         if pct is not None and (type(pct) is not int or not 15 <= pct <= 85 or pct % 5):
-            raise ValueError(f"{key}.left_pct: use null or a five-point step between 15 and 85")
+            raise AnalysisSchemaError(f"{key}.left_pct: use null or a five-point step between 15 and 85")
         supporting, opposing = quotes(raw.get("for", [])), quotes(raw.get("against", []))
         if pct is not None and not supporting:
-            raise ValueError(f"{key}: numerical interpretation requires a supporting source message")
+            raise AnalysisEvidenceError(f"{key}: numerical interpretation requires a supporting source message")
         expected = variant if key == "AT" else next(ch for ch in mbti if ch in key)
         if key == "AT" and not variant and pct is not None:
-            raise ValueError("AT must remain unknown when variant is null")
+            raise AnalysisSchemaError("AT must remain unknown when variant is null")
         if pct is not None and pct != 50 and (axis["left"] if pct > 50 else axis["right"]) != expected:
-            raise ValueError(f"{key}: axis direction conflicts with the type code")
+            raise AnalysisSchemaError(f"{key}: axis direction conflicts with the type code")
         side = expected or axis["left"]
         other = axis["right"] if side == axis["left"] else axis["left"]
         side_name = axis["left_name"] if side == axis["left"] else axis["right_name"]
@@ -303,7 +311,7 @@ def assemble(chat, analysis):
         raw = analysis.get("relationships", {}).get(key, {})
         code = raw.get("type")
         if code not in people:
-            raise ValueError(f"relationships.{key}.type: expected MBTI type code")
+            raise AnalysisSchemaError(f"relationships.{key}.type: expected MBTI type code")
         result["relationships"][key] = {"type": code, "name": people[code]["name"],
                                         "reason": text(raw.get("reason"), f"relationships.{key}.reason", 100)}
     result["samples"] = []

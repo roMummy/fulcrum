@@ -413,8 +413,80 @@ def test_forged_live_model_evidence_fails_without_artifact(book_env) -> None:
                 PluginExecutionRequest(action="execute", config=_config(), payload={"content": "聊天人格手册 2026-11"}, context=_context(identity)),
             )
     assert result.ok is False
-    assert result.output["provider_status"] == "invalid_model_output"
+    assert result.output["provider_status"] == "model_evidence_invalid"
+    assert result.output["reason_code"] == "model_evidence_invalid"
     assert not (Path("/tmp") / "book.html").exists()
+
+
+@pytest.mark.parametrize(
+    ("generated", "reason_code"),
+    [
+        ("not-json", "model_json_invalid"),
+        (json.dumps({"mbti": "ENTP"}), "model_schema_invalid"),
+        (json.dumps({"mbti": "ENTP", "axes": []}), "model_schema_invalid"),
+    ],
+)
+def test_invalid_model_output_uses_stable_reason_without_link(
+    book_env, monkeypatch, generated: str, reason_code: str
+) -> None:
+    factory, identity = book_env
+    from app.core.settings import settings
+    monkeypatch.setattr(settings, "public_base_url", "https://fulcrum.example.test")
+    decision = type("Decision", (), {"allowed": True, "retry_after_seconds": 0})()
+    with tenant_scope(identity["tenant_id"]), tenant_session(factory) as db, patch.object(
+        plugin.PluginRateLimiter, "consume", return_value=decision
+    ), patch.object(plugin.PluginTextGenerationClient, "generate", return_value=_Generated(generated)):
+        result = plugin.execute_message_action(
+            db,
+            PluginExecutionRequest(
+                action="execute",
+                config=_config(),
+                payload={"content": "聊天人格手册 2026-11"},
+                context=_context(identity),
+            ),
+        )
+    assert result.ok is False
+    assert result.output["provider_status"] == reason_code
+    assert result.output["reason_code"] == reason_code
+    assert "report_url" not in result.output
+    assert all(item.get("type") != "link" for item in result.output.get("replies", []))
+
+
+def test_prompt_states_text_only_evidence_and_null_when_unsupported() -> None:
+    prompt = plugin._analysis_prompt(
+        [{"id": "m1", "kind": "text", "timestamp": "2026-11-01 10:00:00", "text": "虚构原话"}],
+        plugin.BookPeriod(date(2026, 11, 1), date(2026, 11, 30), "2026 年 11 月"),
+    )
+    assert "kind=text、text 非空" in prompt
+    assert "无依据时使用 null" in prompt
+    assert "方向必须与暂定类型一致" in plugin._analysis_system_prompt()
+
+
+def test_image_target_id_is_rejected_as_evidence(book_env) -> None:
+    factory, identity = book_env
+    analysis = _analysis_with_ids(identity["message_ids"])
+    image_id = identity["message_ids"]["m62a"]
+    analysis["axes"]["EI"]["for"] = [f"m{image_id}"]
+    with tenant_scope(identity["tenant_id"]), tenant_session(factory) as db:
+        with patch.object(plugin.PluginTextGenerationClient, "generate", return_value=_Generated(json.dumps(analysis, ensure_ascii=False))), patch.object(plugin.logger, "warning") as warning:
+            result = plugin.execute_message_action(
+                db,
+                PluginExecutionRequest(
+                    action="execute",
+                    config=_config(),
+                    payload={"content": "聊天人格手册 2026-11"},
+                    context=_context(identity),
+                ),
+            )
+    assert result.ok is False
+    assert result.output["provider_status"] == "model_evidence_invalid"
+    assert "report_url" not in result.output
+    warning.assert_called_once()
+    assert warning.call_args.kwargs["extra"] == {
+        "tenant_id": identity["tenant_id"],
+        "binding_id": identity["binding_id"],
+        "reason_code": "model_evidence_invalid",
+    }
 
 
 def test_input_limit_rejects_before_model_call(book_env) -> None:
