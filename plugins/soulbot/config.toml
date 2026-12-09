@@ -1,0 +1,313 @@
+[plugin]
+code = "soulbot"
+display_name = "SoulBot 灵魂人格"
+plugin_type = "observer"
+version = "1.0.0"
+author = "soulbot-main + Fulcrum"
+description = "嘴臭但重感情的群友人设：四维情绪、8 级关系、智能过滤、阴阳复读、CP 感知、记忆回闪、口头禅模仿、贴图与管理员命令。"
+default_enabled = false
+
+[capability]
+channel_types = ["wechat_ipad", "wechat_winauto", "telegram", "openclaw", "simulator", "workwechat", "wechat_webridge", "wechat_gugatool"]
+chat_types = ["group", "direct"]
+message_types = ["text", "quote"]
+priority = 60
+consume_policy = "continue"
+timeout_ms = 120000
+
+[matcher]
+commands = ["心情", "心情数值", "重置心情", "人际关系", "查", "贴图", "开启聊天", "关闭聊天", "聊天状态"]
+keywords = []
+require_mention = false
+
+[secrets]
+fields = ["llm_api_key"]
+
+[runtime]
+enabled = true
+bot_name = "咕咕嘎嘎"
+always_reply_to_mention = true
+keywords = ["?", "？", "！", "!", "AI", "机器人", "在吗", "醒了", "睡了", "晚安", "早安", "游戏", "原神"]
+master_sender_id = ""
+reply_system_prompt = "你是一个活跃在群聊里的机器人，回复简短口语化，不超过80字，脏话适度，有血有肉，像真实的嘴臭但重感情的人类群友。"
+haiku_prompt = """判断这条消息机器人要不要回。
+
+YES（回）：
+- 在说机器人、骂机器人、叫机器人、内涵机器人
+- 骂人、挑衅、嘲讽、阴阳怪气
+- 在聊游戏、AI、热门话题、问问题、有明确观点
+
+NO（不回）：
+- 纯日常闲聊（吃饭睡觉上班）跟机器人完全无关
+- 无意义短句（嗯好哈哈）
+- 纯表情贴图
+
+宁可误判 YES 也不要漏掉。只回答 YES 或 NO。
+
+消息：{message}"""
+max_message_length = 500
+cooldown_ms = 5000
+topic_ttl_ms = 300000
+recent_reply_suppress_ms = 15000
+random_reply_chance = 0.15
+sticker_chance = 0.35
+dismiss_with_sticker_chance = 0.25
+enable_mood_system = true
+enable_grudge_system = true
+enable_echo = true
+enable_cp_detect = true
+enable_random_event = false
+ignore_prefix = ["/"]
+group_reply_mode = "all"
+private_reply_admins_only = true
+enable_llm_scoring = false
+max_reply_chars = 300
+use_platform_ai = true
+llm_api_base = ""
+llm_api_key = ""
+llm_model = ""
+llm_api_protocol = "chat_completions"
+llm_timeout_seconds = 60
+admin_sender_ids = []
+
+[[config.fields]]
+key = "enabled"
+label = "启用 SoulBot"
+kind = "bool"
+default = true
+group = "基础"
+
+[[config.fields]]
+key = "bot_name"
+label = "机器人名字"
+kind = "text"
+default = "咕咕嘎嘎"
+group = "基础"
+
+[[config.fields]]
+key = "group_reply_mode"
+label = "群聊回复模式"
+kind = "select"
+options = [{ value = "all", label = "智能过滤（推荐）" }, { value = "at", label = "仅 @ 时回" }, { value = "off", label = "关闭群聊回复" }]
+default = "all"
+group = "基础"
+
+[[config.fields]]
+key = "always_reply_to_mention"
+label = "@ 时必回"
+kind = "bool"
+default = true
+group = "基础"
+
+[[config.fields]]
+key = "keywords"
+label = "关键词粗筛"
+kind = "tags"
+default = ["?", "？", "！", "!", "AI", "机器人", "在吗", "醒了", "睡了", "晚安", "早安", "游戏", "原神"]
+group = "过滤"
+
+[[config.fields]]
+key = "haiku_prompt"
+label = "二次判断 Prompt"
+kind = "textarea"
+default = "判断这条消息机器人要不要回。只回答 YES 或 NO。消息：{message}"
+hint = "必须包含 {message} 占位符。"
+group = "过滤"
+
+[[config.fields]]
+key = "cooldown_ms"
+label = "同一发送者冷却（毫秒）"
+kind = "number"
+default = 5000
+min = 0
+max = 3600000
+group = "过滤"
+
+[[config.fields]]
+key = "topic_ttl_ms"
+label = "话题存活时间（毫秒）"
+kind = "number"
+default = 300000
+min = 1000
+max = 86400000
+group = "过滤"
+
+[[config.fields]]
+key = "recent_reply_suppress_ms"
+label = "近期回复抑制（毫秒）"
+kind = "number"
+default = 15000
+min = 0
+max = 3600000
+group = "过滤"
+
+[[config.fields]]
+key = "random_reply_chance"
+label = "随机插话概率"
+kind = "number"
+default = 0.15
+min = 0
+max = 1
+group = "过滤"
+
+[[config.fields]]
+key = "max_message_length"
+label = "送入模型的文本截断长度"
+kind = "number"
+default = 500
+min = 50
+max = 4000
+group = "过滤"
+
+[[config.fields]]
+key = "ignore_prefix"
+label = "忽略前缀"
+kind = "tags"
+default = ["/"]
+group = "过滤"
+
+[[config.fields]]
+key = "enable_mood_system"
+label = "启用四维情绪"
+kind = "bool"
+default = true
+group = "人格"
+
+[[config.fields]]
+key = "enable_grudge_system"
+label = "启用关系/记仇"
+kind = "bool"
+default = true
+group = "人格"
+
+[[config.fields]]
+key = "enable_echo"
+label = "启用阴阳复读机"
+kind = "bool"
+default = true
+group = "人格"
+
+[[config.fields]]
+key = "enable_cp_detect"
+label = "启用 CP 感知"
+kind = "bool"
+default = true
+group = "人格"
+
+[[config.fields]]
+key = "enable_random_event"
+label = "启用随机生活事件"
+kind = "bool"
+default = false
+group = "人格"
+
+[[config.fields]]
+key = "enable_llm_scoring"
+label = "使用 LLM 给互动打分"
+kind = "bool"
+default = false
+hint = "开启后每次回复会多一次轻量模型调用，关系变化更准确。"
+group = "人格"
+
+[[config.fields]]
+key = "reply_system_prompt"
+label = "人设系统提示词"
+kind = "textarea"
+default = "你是一个活跃在群聊里的机器人，回复简短口语化，不超过80字，脏话适度，有血有肉，像真实的嘴臭但重感情的人类群友。"
+group = "人格"
+
+[[config.fields]]
+key = "max_reply_chars"
+label = "回复最大长度"
+kind = "number"
+default = 300
+min = 20
+max = 1000
+group = "人格"
+
+[[config.fields]]
+key = "sticker_chance"
+label = "回复后追加贴图概率"
+kind = "number"
+default = 0.35
+min = 0
+max = 1
+group = "贴图"
+
+[[config.fields]]
+key = "dismiss_with_sticker_chance"
+label = "不回时用贴图回怼概率"
+kind = "number"
+default = 0.25
+min = 0
+max = 1
+group = "贴图"
+
+[[config.fields]]
+key = "master_sender_id"
+label = "主人 sender_id"
+kind = "text"
+default = ""
+hint = "私聊主人特判；留空则只使用管理员白名单。"
+group = "权限"
+
+[[config.fields]]
+key = "admin_sender_ids"
+label = "管理员 sender_id"
+kind = "tags"
+default = []
+hint = "群开关、重置心情、设置好感等管理命令仅这些成员可用。"
+group = "权限"
+
+[[config.fields]]
+key = "private_reply_admins_only"
+label = "私聊仅管理员可触发"
+kind = "bool"
+default = true
+group = "权限"
+
+[[config.fields]]
+key = "use_platform_ai"
+label = "使用平台 AI 配置"
+kind = "bool"
+default = true
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_base"
+label = "插件模型 API 地址"
+kind = "url"
+default = ""
+placeholder = "https://api.example.com/v1"
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_key"
+label = "插件模型 API Key"
+kind = "secret"
+group = "模型"
+
+[[config.fields]]
+key = "llm_model"
+label = "插件模型名称"
+kind = "text"
+default = ""
+placeholder = "deepseek-flash"
+group = "模型"
+
+[[config.fields]]
+key = "llm_api_protocol"
+label = "插件模型协议"
+kind = "select"
+options = [{ value = "chat_completions", label = "Chat Completions" }, { value = "responses", label = "Responses API" }]
+default = "chat_completions"
+group = "模型"
+
+[[config.fields]]
+key = "llm_timeout_seconds"
+label = "模型等待时间（秒）"
+kind = "number"
+default = 60
+min = 10
+max = 180
+group = "模型"
