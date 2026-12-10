@@ -300,15 +300,23 @@ def welcome_avatar_retry_at(
     current = ensure_shanghai_datetime(now or now_shanghai())
     if expired_message_dispatch(event, now=current) is not None:
         return None
-    applied = details.get("member_directory")
-    if not isinstance(applied, Mapping) or not applied.get("applied"):
-        return None
     parsed = parse_member_change(event)
     if parsed is None or parsed["change_type"] != "join":
         return None
     channel = db.get(Channel, int(payload.get("channel_id") or 0))
     conversation = db.get(Conversation, int(payload.get("conversation_id") or 0))
-    if channel is None or channel.channel_type != "wechat_webridge" or conversation is None:
+    if channel is None or conversation is None:
+        return None
+    if channel.channel_type == "wechat_webridge":
+        applied = details.get("member_directory")
+        if not isinstance(applied, Mapping) or not applied.get("applied"):
+            return None
+    elif channel.channel_type == "wechat_gugatool":
+        from app.services.wechat_gugatool_directory import group_refresh_pending
+
+        if not group_refresh_pending(int(channel.id), str(conversation.external_id)):
+            return None
+    else:
         return None
     if conversation.channel_id != channel.id or conversation.chat_type != "group":
         return None
@@ -318,7 +326,7 @@ def welcome_avatar_retry_at(
     enabled, config = get_state(room, FEATURE)
     if not enabled or not config.get("notify_join") or not config.get("card_enabled") or not _welcome_uses_avatar(config):
         return None
-    if not directory_state(room).get("dirty"):
+    if channel.channel_type == "wechat_webridge" and not directory_state(room).get("dirty"):
         return None
     members = _current_join_members(db, room, list(parsed["members"]))[:MAX_WELCOME_CARDS]
     members = _welcome_member_profiles(db, channel, room, members) if members else []

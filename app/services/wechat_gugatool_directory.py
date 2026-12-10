@@ -97,6 +97,21 @@ def finish_group_refresh(channel_id: int, room_id: str) -> None:
         _refresh_inflight.pop((int(channel_id or 0), str(room_id or "").strip()), None)
 
 
+def group_refresh_pending(channel_id: int, room_id: str) -> bool:
+    """名册刷新命令尚未返回结果时为 True;超过去重窗口视为已结束。"""
+
+    room = str(room_id or "").strip()
+    if not room:
+        return False
+    key = (int(channel_id or 0), room)
+    with _cache_lock:
+        expires_at = _refresh_inflight.get(key, 0.0)
+        if expires_at <= time.monotonic():
+            _refresh_inflight.pop(key, None)
+            return False
+        return True
+
+
 def save_account_profile(channel: Channel, *, account_id: str, name: str, avatar_url: str) -> None:
     """把群名册里属于当前登录账号的昵称/头像写回运行信息。"""
 

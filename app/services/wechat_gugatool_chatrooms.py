@@ -169,7 +169,6 @@ def apply_wechat_gugatool_roster_result(
                 "is_admin": bool(item.get("IsAdmin")),
             }
     cache_group(int(channel.id), room, title=title, members=members)
-    finish_group_refresh(int(channel.id), room)
 
     seen_at = now_shanghai()
     chatroom, created = get_or_create_chatroom(db, channel, room, status="message_observed", name=title or room)
@@ -212,6 +211,9 @@ def apply_wechat_gugatool_roster_result(
             name=str(self_profile.get("nickname") or self_profile.get("display_name") or self_profile.get("name") or "").strip(),
             avatar_url=str(self_profile.get("avatar_url") or "").strip(),
         )
+
+    # 成员资料已写入当前事务再去掉等待标记，避免欢迎任务在头像落库前提前发送。
+    finish_group_refresh(int(channel.id), room)
 
     logger.info(
         "wechat ios roster applied",

@@ -283,3 +283,26 @@ def test_member_leaving_while_avatar_syncs_is_not_welcomed_later(case):
     assert async_workers._run_single_job() is True
     assert case.refresh().status == 'completed'
     assert case.sent == [], '不能再欢迎已经退群的新成员'
+
+
+def test_gugatool_welcome_waits_for_roster_refresh(env, monkeypatch):
+    """咕嘎新人头像随 get_chatroom_info 名册返回，刷新结束前先让出欢迎任务。"""
+
+    from app.services import wechat_gugatool_directory as directory
+
+    env.channel.channel_type = 'wechat_gugatool'
+    env.conversation.channel_type = 'wechat_gugatool'
+    save_state(env.room, 'member_change', enabled=True, config={
+        'card_enabled': True, 'card_thumb_source': 'member_avatar', 'card_url': 'https://example.test/rules'})
+    now = now_shanghai()
+    event = _join_event()
+    payload = {'channel_id': env.channel.id, 'conversation_id': env.conversation.id, 'normalized_event': event}
+
+    monkeypatch.setattr(directory, 'group_refresh_pending', lambda *args: True)
+    assert member_change.welcome_avatar_retry_at(
+        env.db, payload, queued_at=now, now=now) == now + member_change.WELCOME_AVATAR_RECHECK
+    expired = now - member_change.WELCOME_AVATAR_MAX_WAIT - timedelta(seconds=1)
+    assert member_change.welcome_avatar_retry_at(env.db, payload, queued_at=expired, now=now) is None
+
+    monkeypatch.setattr(directory, 'group_refresh_pending', lambda *args: False)
+    assert member_change.welcome_avatar_retry_at(env.db, payload, queued_at=now, now=now) is None

@@ -18,6 +18,7 @@ from app.core.tenant_context import tenant_scope
 from app.core.tenant_db import tenant_session
 from app.core.time import now_shanghai
 from app.models.entities import Channel, Chatroom, ChatroomMember, Conversation, TaskJob, WorkWechatContact
+from app.models.group_relay import GroupRelayMember, GroupRelayRecord, GroupRelayRoom
 from app.services.group_features import dispatch as dispatch_module
 from app.services.group_features.dispatch import consumed_command, dispatch_group_features
 from app.services.group_features.member_change import build_welcome_cards
@@ -45,7 +46,8 @@ def env():
     """一个微桥群 + 几个成员;收集 send_replies 的调用以便断言回复内容。"""
 
     engine = create_engine("sqlite://")
-    for table in (Channel, Conversation, Chatroom, ChatroomMember, TaskJob, WorkWechatContact):
+    for table in (Channel, Conversation, Chatroom, ChatroomMember, TaskJob, WorkWechatContact,
+                  GroupRelayMember, GroupRelayRecord, GroupRelayRoom):
         table.__table__.create(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     with tenant_scope(1):
@@ -351,6 +353,23 @@ def test_welcome_card_avatar_matches_each_new_member_and_current_group(env, sent
     assert [(card["title"], card["thumb_url"]) for card in cards] == [("欢迎 小明", own_avatar), ("欢迎 小红", friend_avatar)]
     # 补充头像只作用于卡片上下文，不能修改入站事件中的原始证据。
     assert all("avatar_url" not in item for item in event["details"]["member_change"]["members"])
+
+
+def test_gugatool_welcome_card_reads_synced_roster_avatar(env, sent):
+    """咕嘎名册同步完成后，欢迎卡片直接使用本群成员资料里的头像。"""
+
+    env.channel.channel_type = "wechat_gugatool"
+    env.conversation.channel_type = "wechat_gugatool"
+    avatar = "https://wx.qlogo.cn/mmhead/new-member/132"
+    env.db.add(ChatroomMember(tenant_id=1, bot_id=1, channel_id=env.channel.id, chatroom_id=env.room.id,
+        member_external_id="wxid_a", nickname="小明", extra_json=json.dumps({"avatar_url": avatar})))
+    env.db.flush()
+    save_state(env.room, "member_change", enabled=True, config={
+        "card_enabled": True, "card_url": "https://example.com/rules", "card_thumb_source": "member_avatar",
+    })
+    dispatch_group_features(env.db, env.channel, _join_event(), conversation_id=env.conversation.id)
+    cards = [reply for reply in sent[0]["replies"] if reply["type"] == "link"]
+    assert [card.get("thumb_url") for card in cards] == [avatar]
 
 
 def test_welcome_card_avatar_does_not_use_another_group_or_channel(env, sent):

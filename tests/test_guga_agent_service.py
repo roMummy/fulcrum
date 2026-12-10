@@ -312,6 +312,43 @@ def test_profile_result_updates_account_profile(session_factory) -> None:
         assert runtime["account_profile"]["avatar_url"] == "https://example.com/self.jpg"
 
 
+def test_member_join_forces_roster_refresh_even_with_cached_group(session_factory, monkeypatch) -> None:
+    """新人入群时缓存里的旧名册没有此人头像，必须重新拉取群名册。"""
+
+    from app.services import wechat_gugatool_directory as directory
+
+    with tenant_scope(7), open_tenant_session(session_factory) as db:
+        channel = _channel(db)
+        service.register_device(db, channel, {"device_id": "device-1", "account_id": "wxid_self"})
+        directory.clear_cache()
+        directory.cache_group(int(channel.id), "123@chatroom", title="测试群", members={"wxid_old": {"name": "旧成员"}})
+        captured = []
+        message_type = ["group_member_join"]
+
+        def fake_ingest(*args, **kwargs):
+            return {"normalized": {
+                "conversation": {"chat_type": "group", "external_id": "123@chatroom"},
+                "message": {"message_type": message_type[0]},
+            }, "deduplicated": False}
+
+        monkeypatch.setattr("app.services.channel_events.ingest_inbound_event", fake_ingest)
+        monkeypatch.setattr(service, "enqueue_command", lambda *args, **kwargs: captured.append(kwargs))
+        service.ingest_event(db, channel, {"device_id": "device-1", "event_name": "message.received", "body": {"id": "join-1"}})
+        assert len(captured) == 1
+        assert captured[0]["command_name"] == "get_chatroom_info"
+        assert captured[0]["params"] == {"chatroom_wxid": "123@chatroom"}
+        assert directory.group_refresh_pending(int(channel.id), "123@chatroom") is True
+
+        # 普通群消息仍然沿用缓存，不额外拉名册。
+        captured.clear()
+        message_type[0] = "text"
+        directory.clear_cache()
+        directory.cache_group(int(channel.id), "123@chatroom", title="测试群", members={"wxid_old": {"name": "旧成员"}})
+        service.ingest_event(db, channel, {"device_id": "device-1", "event_name": "message.received", "body": {"id": "msg-1"}})
+        assert captured == []
+        directory.clear_cache()
+
+
 def test_sync_messages_result_ingests_history(session_factory) -> None:
     with tenant_scope(7), open_tenant_session(session_factory) as db:
         channel = _channel(db)

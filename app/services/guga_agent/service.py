@@ -486,7 +486,10 @@ def ingest_event(db: Session, channel: Channel, payload: dict[str, Any]) -> dict
     result = ingest_inbound_event(db, channel, body, headers={}, source="wechat_gugatool_agent")
     normalized = as_object(result.get("normalized"))
     conversation = as_object(normalized.get("conversation"))
+    message = as_object(normalized.get("message"))
     room_id = text(conversation.get("external_id"))
+    # 新人入群必须刷新名册：进程缓存里只有入群前的旧成员，等不到新人头像。
+    member_join = text(message.get("message_type")) == "group_member_join"
     if (
         not result.get("deduplicated")
         and text(conversation.get("chat_type")) == "group"
@@ -494,7 +497,7 @@ def ingest_event(db: Session, channel: Channel, payload: dict[str, Any]) -> dict
     ):
         from app.services.wechat_gugatool_directory import cached_group, request_group_refresh
 
-        if not cached_group(int(channel.id), room_id) and request_group_refresh(int(channel.id), room_id):
+        if (member_join or not cached_group(int(channel.id), room_id)) and request_group_refresh(int(channel.id), room_id):
             try:
                 # 事件响应后再由手机领取,避免在 HTTP 事件请求里同步等待命令。
                 enqueue_command(

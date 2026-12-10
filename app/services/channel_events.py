@@ -217,6 +217,28 @@ def ingest_normalized_event(
         from app.services.wechat_gugatool_chatrooms import sync_wechat_gugatool_chatroom_from_message
 
         sync_wechat_gugatool_chatroom_from_message(db, channel, normalized, conversation=conversation)
+        # 新人入群时进程缓存只有入群前的旧名册，必须在派发欢迎任务前重新拉取，
+        # 否则头像要等十分钟缓存过期后才可能出现。
+        conversation_payload = normalized.get("conversation") or {}
+        message_payload = normalized.get("message") or {}
+        room_id = str(conversation_payload.get("external_id") or "").strip()
+        if (
+            str(conversation_payload.get("chat_type") or "") == "group"
+            and str(message_payload.get("message_type") or "") == "group_member_join"
+            and room_id.endswith("@chatroom")
+        ):
+            from app.services.guga_agent.service import enqueue_command
+            from app.services.wechat_gugatool_directory import finish_group_refresh, request_group_refresh
+
+            if request_group_refresh(int(channel.id), room_id):
+                try:
+                    enqueue_command(
+                        db, channel, command_name="get_chatroom_info",
+                        params={"chatroom_wxid": room_id}, priority=6, purpose="chatroom_roster",
+                    )
+                except Exception:  # noqa: BLE001
+                    finish_group_refresh(int(channel.id), room_id)
+                    logger.exception("enqueue chatroom roster refresh failed", extra={"channel_id": channel.id})
 
     if channel.channel_type == "wechat_ipad":
         from app.services.wechat_ipad.chatrooms import sync_wechat_ipad_chatroom_from_message
