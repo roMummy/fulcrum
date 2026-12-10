@@ -12,7 +12,8 @@ from sqlalchemy.orm import sessionmaker
 from app.core.db import Base
 from app.core.tenant_context import tenant_scope
 from app.core.tenant_db import open_tenant_session
-from app.models.entities import Channel, Message, WorkWechatContact
+from app.core.time import now_shanghai
+from app.models.entities import Channel, Message, TaskJob, WorkWechatContact
 from app.services.guga_agent import service
 from app.services.guga_agent.contract import COMMAND_NAMES, COMMAND_RUNNING_TIMEOUT_SECONDS, GugaAgentError
 
@@ -346,6 +347,34 @@ def test_member_join_forces_roster_refresh_even_with_cached_group(session_factor
         directory.cache_group(int(channel.id), "123@chatroom", title="测试群", members={"wxid_old": {"name": "旧成员"}})
         service.ingest_event(db, channel, {"device_id": "device-1", "event_name": "message.received", "body": {"id": "msg-1"}})
         assert captured == []
+        directory.clear_cache()
+
+
+def test_group_member_join_enqueues_roster_refresh_before_dispatch(session_factory) -> None:
+    """入群事件在同一个入站事务里下发名册刷新，欢迎任务不会抢在头像同步前发送。"""
+
+    from app.services import channel_events
+    from app.services import wechat_gugatool_directory as directory
+
+    with tenant_scope(7), open_tenant_session(session_factory) as db:
+        channel = _channel(db)
+        db.commit()
+        directory.clear_cache()
+        result = channel_events.ingest_inbound_event(db, channel, {
+            "id": "join-100", "kind": "incoming",
+            "fromUser": "123@chatroom", "toUser": "wxid_self", "realChatUser": "wxid_new",
+            "messageType": 1, "eventName": "group_member_join", "memberID": "wxid_new",
+            "memberNickName": "新人", "content": "新人 加入了群聊",
+            "createTime": int(now_shanghai().timestamp()), "localMessageID": 1, "serverMessageID": 2,
+        })
+        assert result["normalized"]["message"]["message_type"] == "group_member_join"
+        payloads = [json.loads(job.payload_json) for job in db.scalars(select(TaskJob)).all()]
+        assert any(
+            item.get("command", {}).get("command_name") == "get_chatroom_info"
+            and item["command"].get("params") == {"chatroom_wxid": "123@chatroom"}
+            for item in payloads
+        )
+        assert directory.group_refresh_pending(int(channel.id), "123@chatroom") is True
         directory.clear_cache()
 
 
