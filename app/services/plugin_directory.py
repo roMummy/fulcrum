@@ -75,6 +75,8 @@ class PluginMatcher:
     keywords: tuple[str, ...] = ()
     require_mention: bool = False
     additional_command_fields: tuple[str, ...] = ()
+    # 命令后面直接跟参数（如“番号SSIS-406”）是否算命中；默认要求命令独立成词。
+    allow_attached_args: bool = False
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,7 @@ class PluginDispatchCandidate:
     commands: tuple[str, ...] = ()
     keywords: tuple[str, ...] = ()
     require_mention: bool = False
+    allow_attached_args: bool = False
     scope_status: str = "inherited"
     scope_enabled: bool | None = None
     scope_config_override_json: str | None = None
@@ -543,6 +546,7 @@ def build_static_dispatch_plan(
                 commands=matcher.commands,
                 keywords=matcher.keywords,
                 require_mention=matcher.require_mention,
+                allow_attached_args=matcher.allow_attached_args,
                 scope_status=scope_status,
                 scope_enabled=scope_enabled,
                 scope_config_override_json=_coerce_optional_text(getattr(scope, "config_override_json", None)),
@@ -1020,7 +1024,12 @@ def _resolve_effective_matcher(binding: BotPlugin, discovered: DiscoveredPlugin,
     # 明确保存的空列表表示清空关键词，不能再用默认关键词隐式补回。
     keywords = _normalize_text_tuple(config["keywords"]) if "keywords" in config else discovered.matcher.keywords
     require_mention = bool(config.get("require_mention", discovered.matcher.require_mention))
-    return PluginMatcher(commands=commands, keywords=keywords, require_mention=require_mention)
+    return PluginMatcher(
+        commands=commands,
+        keywords=keywords,
+        require_mention=require_mention,
+        allow_attached_args=discovered.matcher.allow_attached_args,
+    )
 
 
 def effective_plugin_commands(discovered: DiscoveredPlugin, config: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1057,6 +1066,16 @@ def _dynamic_match_candidate(
     effective_text = _strip_leading_mentions(message_text, mentioned_self=context.mentioned_self).strip()
     command_name = _extract_command_name(effective_text, context.command_prefix)
     command_hit = _command_matches(candidate.commands, command_name, effective_text, context.command_prefix)
+    attached_command = _resolve_attached_command(
+        candidate.commands,
+        effective_text,
+        context.command_prefix,
+        allow_unprefixed=candidate.allow_attached_args,
+    )
+    if attached_command:
+        # 命令与参数紧接时首词不是命令本身，必须收敛成真实命令，执行参数才能正确切分。
+        command_name = attached_command
+        command_hit = True
     matched_keyword = _find_keyword(candidate.keywords, effective_text)
     mention_ok = (not candidate.require_mention) or context.mentioned_self
 
@@ -2285,6 +2304,41 @@ def _extract_command_args(message_text: str, prefix: str, command_name: str | No
     return ""
 
 
+def _resolve_attached_command(
+    commands: tuple[str, ...],
+    message_text: str,
+    prefix: str,
+    *,
+    allow_unprefixed: bool,
+) -> str | None:
+    """命令后直接跟参数时返回完整命令名，否则返回 None。
+
+    显式 /、# 前缀沿用平台既有约定，命令后可以紧接任意参数；无前缀时只有插件在
+    [matcher] 里声明 allow_attached_args 才接受 ASCII 参数，避免中文聊天里的
+    “签到成功”这类语句误触命令。
+    """
+
+    raw = str(message_text or "").strip()
+    if not raw:
+        return None
+    prefixed = raw.startswith(_supported_command_prefixes(prefix))
+    if not prefixed and not allow_unprefixed:
+        return None
+    body = _strip_supported_command_prefix(raw, prefix)
+    ordered = sorted({item.strip() for item in commands if item and item.strip()}, key=len, reverse=True)
+    for command in ordered:
+        if not body.casefold().startswith(command.casefold()):
+            continue
+        remainder = body[len(command):]
+        # 命令独立成词时交给普通命令解析，这里只处理紧接参数的形式。
+        if not remainder or remainder[0].isspace():
+            continue
+        if not prefixed and not (remainder[0].isascii() and remainder[0].isalnum()):
+            continue
+        return command
+    return None
+
+
 def _command_matches(commands: tuple[str, ...], command_name: str | None, message_text: str, prefix: str) -> bool:
     if not commands:
         return False
@@ -2514,6 +2568,7 @@ def _build_matcher(parsed: dict[str, Any]) -> PluginMatcher:
         additional_command_fields=_normalize_text_tuple(matcher_block.get("additional_command_fields")),
         keywords=_normalize_text_tuple(matcher_block.get("keywords")),
         require_mention=bool(matcher_block.get("require_mention", False)),
+        allow_attached_args=bool(matcher_block.get("allow_attached_args", False)),
     )
 
 

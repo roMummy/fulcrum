@@ -73,6 +73,12 @@ execution must consume the event. Advertise only supported channel/message
 combinations and choose a bounded timeout. Editable `commands`, `keywords` and
 `require_mention` fields use those exact keys and match the matcher defaults.
 
+Commands are separate words by default. A message like `番号SSIS-406` only
+matches when the manifest sets `[matcher].allow_attached_args = true`; the
+dispatcher then passes the remainder as `command_args` and still ignores
+unprefixed commands followed by Chinese text. The explicit `/` and `#` forms
+always accept attached arguments.
+
 Optional `[ai]` metadata uses `routable`, `risk`, `summary`, `examples` and
 `needs_args`. Only low-risk routable actions qualify for direct AI dispatch;
 declaring metadata does not replace authorization or action validation.

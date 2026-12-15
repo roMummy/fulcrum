@@ -253,3 +253,69 @@ def test_require_mention_command_matches_after_stripping_wechat_mention(message_
         plan = plugin_directory.build_static_dispatch_plan(db, channel, unmentioned_event)
         decisions = plugin_directory.evaluate_dynamic_matches(db, plan, unmentioned_event)
         assert not any(item.matched for item in decisions)
+
+
+@pytest.mark.parametrize(('content', 'expected_command', 'expected_args'), [
+    ('番号HMN-849', '番号', 'HMN-849'),
+    ('/番号HMN-849', '番号', 'HMN-849'),
+    ('番号查询HMN-849', '番号查询', 'HMN-849'),
+])
+def test_attached_command_keeps_real_command_and_arguments(content, expected_command, expected_args):
+    """命令紧接参数时必须收敛成真实命令，执行边界才能拿到完整番号。"""
+
+    resolved = plugin_directory._resolve_attached_command(('番号', '番号查询'), content, '/', allow_unprefixed=True)
+    assert resolved == expected_command
+    assert plugin_directory._extract_command_args(content, '/', resolved) == expected_args
+
+
+@pytest.mark.parametrize(('content', 'commands', 'allow_unprefixed', 'expected'), [
+    ('番号HMN-849', ('番号', '番号查询'), False, None),
+    ('/番号HMN-849', ('番号', '番号查询'), False, '番号'),
+    ('签到成功', ('签到', '补签'), True, None),
+])
+def test_attached_command_requires_opt_in_and_ascii_arguments(content, commands, allow_unprefixed, expected):
+    """默认要求命令独立成词；声明后也只接受 ASCII 参数，避免中文语句误触命令。"""
+
+    assert (
+        plugin_directory._resolve_attached_command(commands, content, '/', allow_unprefixed=allow_unprefixed)
+        == expected
+    )
+
+
+def test_fanhao_attached_code_dispatches_with_manifest_opt_in(message_sign_fixture, monkeypatch):
+    """群里常见的“番号HMN-849”必须命中番号插件，并把 HMN-849 作为参数交给执行入口。"""
+
+    factory, ids = message_sign_fixture
+    requests = []
+    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args: [])
+    monkeypatch.setattr(plugin_directory, '_start_channel_typing_indicator', lambda *args: None)
+
+    def capture(_db, request):
+        requests.append(request)
+        return PluginExecutionResult(ok=True, status='completed', message='番号参数已保留')
+
+    definition = runtime_service.get_plugin_runtime_definition('fanhao_search')
+    monkeypatch.setattr(
+        runtime_service,
+        'get_plugin_runtime_definition',
+        lambda _code: replace(definition, executor=SimpleNamespace(execute_message=capture)),
+    )
+    with tenant_scope(ids['tenant_id']), tenant_session(factory) as db:
+        channel, binding = _configure(db, ids)
+        binding.plugin.code = 'fanhao_search'
+        db.commit()
+        content = '番号HMN-849'
+        request = _message_sign_request(db, ids, content=content, sender_id='fanhao-user', sender_name='番号用户')
+        report = plugin_directory.build_dispatch_report(
+            db,
+            channel,
+            _event(content, sender='fanhao-user'),
+            conversation_id=ids['conversation_id'],
+            message_id=request.context.message_id,
+            skip_ai_intent=True,
+        )
+        assert report.matched_plugin_codes == ('fanhao_search',)
+        assert report.executions[0].ok
+        assert requests[0].payload['command_name'] == '番号'
+        assert requests[0].payload['command_args'] == 'HMN-849'
+        assert db.get(Message, request.context.message_id).content == content
