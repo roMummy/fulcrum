@@ -30,6 +30,9 @@ MAX_WELCOME_CARDS = 3
 # 成员目录默认异步读取，首次入群的头像通常比事件晚几秒返回；只让原任务
 # 短暂让出队列，不能占住工作线程，也不能在手机离线时无限等待。
 WELCOME_AVATAR_MAX_WAIT = timedelta(seconds=15)
+# 咕嘎手机端要过几秒才认得新人，名册更是几分钟后才更新；等待窗口相应放宽，
+# 期间按成员重试详情查询，拿到头像就立刻发卡片。
+WELCOME_AVATAR_GUGATOOL_MAX_WAIT = timedelta(seconds=45)
 WELCOME_AVATAR_RECHECK = timedelta(seconds=1)
 # 文字通知和欢迎卡片共用单次匹配，只替换各自上下文提供的变量。
 # 不递归解释昵称或群名中的花括号，未声明变量保留给用户检查。
@@ -280,10 +283,11 @@ def _welcome_avatar_url(value: Any) -> str:
 def welcome_avatar_retry_at(
     db: Session, payload: Mapping[str, Any], *, queued_at: datetime, now: datetime | None = None,
 ) -> datetime | None:
-    """首次欢迎缺头像且本群目录仍在同步时，返回原任务下次领取时间。
+    """首次欢迎缺头像且资料仍在同步时，返回原任务下次领取时间。
 
-    这里只读当前配置和资料；成员目录已由入站事务申请刷新，不再下发读取任务。
-    等待截止时间固定取原任务创建时间，重试或进程重启不能延长十五秒上限。
+    这里只读当前配置和资料；成员目录已由入站事务申请刷新。咕嘎新人头像靠手机
+    回报名册和成员详情，通常比事件晚几秒到几分钟，因此在固定等待窗口内持续等待；
+    等待截止时间固定取原任务创建时间，重试或进程重启都不能延长等待上限。
     """
 
     from app.services.group_features.store import get_state
@@ -307,17 +311,12 @@ def welcome_avatar_retry_at(
     conversation = db.get(Conversation, int(payload.get("conversation_id") or 0))
     if channel is None or conversation is None:
         return None
+    if channel.channel_type not in {"wechat_webridge", "wechat_gugatool"}:
+        return None
     if channel.channel_type == "wechat_webridge":
         applied = details.get("member_directory")
         if not isinstance(applied, Mapping) or not applied.get("applied"):
             return None
-    elif channel.channel_type == "wechat_gugatool":
-        from app.services.wechat_gugatool_directory import group_refresh_pending
-
-        if not group_refresh_pending(int(channel.id), str(conversation.external_id)):
-            return None
-    else:
-        return None
     if conversation.channel_id != channel.id or conversation.chat_type != "group":
         return None
     room = db.scalar(select(Chatroom).where(Chatroom.channel_id == channel.id, Chatroom.external_id == conversation.external_id))
@@ -330,14 +329,47 @@ def welcome_avatar_retry_at(
         return None
     members = _current_join_members(db, room, list(parsed["members"]))[:MAX_WELCOME_CARDS]
     members = _welcome_member_profiles(db, channel, room, members) if members else []
-    missing = sum(not _welcome_avatar_url(item.get("avatar_url")) for item in members)
-    if not missing:
+    missing_members = [item for item in members if not _welcome_avatar_url(item.get("avatar_url"))]
+    if not missing_members:
         return None
-    deadline = ensure_shanghai_datetime(queued_at) + WELCOME_AVATAR_MAX_WAIT
+    if channel.channel_type == "wechat_gugatool":
+        # 手机要过几秒才认得新成员，名册也可能还是旧快照；等待期间按成员重试详情查询。
+        _request_missing_member_details(db, channel, room, missing_members)
+        max_wait = WELCOME_AVATAR_GUGATOOL_MAX_WAIT
+    else:
+        max_wait = WELCOME_AVATAR_MAX_WAIT
+    deadline = ensure_shanghai_datetime(queued_at) + max_wait
     if current >= deadline:
-        logger.info("欢迎卡片头像等待到期，继续按当前资料发送", extra={"chatroom_id": room.id, "missing_avatars": missing})
+        logger.info(
+            "欢迎卡片头像等待到期，继续按当前资料发送",
+            extra={"chatroom_id": room.id, "missing_avatars": len(missing_members)},
+        )
         return None
     return min(current + WELCOME_AVATAR_RECHECK, deadline)
+
+
+def _request_missing_member_details(
+    db: Session, channel: Channel, room: Chatroom, members: list[dict[str, str]],
+) -> None:
+    """缺头像时按成员补查手机详情；同一成员在一个重试周期内只下发一次。"""
+
+    from app.services.guga_agent.service import enqueue_command
+    from app.services.wechat_gugatool_directory import request_member_refresh
+
+    for item in members:
+        member_id = str(item.get("external_id") or "").strip()
+        if not member_id or not request_member_refresh(int(channel.id), str(room.external_id), member_id):
+            continue
+        try:
+            enqueue_command(
+                db, channel, command_name="get_chatroom_member_detail",
+                params={"chatroom_wxid": str(room.external_id), "member_wxid": member_id},
+                priority=6, purpose="chatroom_member",
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "成员详情补查下发失败", extra={"chatroom_id": room.id, "member_external_id": member_id},
+            )
 
 
 def _render_template(template: Any, variables: Mapping[str, str]) -> str:
@@ -419,6 +451,20 @@ def parse_member_change(normalized_event: Mapping[str, Any]) -> dict[str, Any] |
     message = normalized_event.get("message") if isinstance(normalized_event, Mapping) else None
     content = str((message or {}).get("content") or "").strip() if isinstance(message, Mapping) else ""
     return parse_wechat_member_template(content)
+
+
+def is_join_event(normalized_event: Mapping[str, Any]) -> bool:
+    """判断事件里是否有人入群,供名册刷新与欢迎任务使用同一口径。
+
+    手机既可能用结构化 eventName 上报,也可能只发 10002 系统消息;只看
+    message_type 会漏掉系统消息形式的入群,导致欢迎卡片拿不到新人头像。
+    """
+
+    message = normalized_event.get("message") if isinstance(normalized_event, Mapping) else None
+    if isinstance(message, Mapping) and str(message.get("message_type") or "") == "group_member_join":
+        return True
+    parsed = parse_member_change(normalized_event)
+    return bool(parsed and parsed.get("change_type") == "join")
 
 
 def _parse_structured_member_change(normalized_event: Mapping[str, Any]) -> dict[str, Any] | None:

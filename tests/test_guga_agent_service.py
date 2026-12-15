@@ -378,6 +378,47 @@ def test_group_member_join_enqueues_roster_refresh_before_dispatch(session_facto
         directory.clear_cache()
 
 
+def test_sysmsg_join_without_event_name_still_refreshes_roster(session_factory) -> None:
+    """手机只用 10002 系统消息报告入群时也要拉名册，否则欢迎卡片拿不到新人头像。"""
+
+    from app.services import channel_events
+    from app.services import wechat_gugatool_directory as directory
+
+    xml = (
+        '<sysmsg type="sysmsgtemplate"><sysmsgtemplate><content_template type="tmpl_type_profile">'
+        '<template>"$names$"加入了群聊</template><link_list>'
+        '<link name="names" type="link_profile"><memberlist><member>'
+        '<username>wxid_new</username><nickname>新人</nickname>'
+        '</member></memberlist></link></link_list></content_template></sysmsgtemplate></sysmsg>'
+    )
+    with tenant_scope(7), open_tenant_session(session_factory) as db:
+        channel = _channel(db)
+        db.commit()
+        directory.clear_cache()
+        result = channel_events.ingest_inbound_event(db, channel, {
+            "id": "join-sysmsg-1", "kind": "incoming",
+            "fromUser": "123@chatroom", "toUser": "wxid_self",
+            "messageType": 10002, "content": f"123@chatroom:\n{xml}",
+            "createTime": int(now_shanghai().timestamp()), "localMessageID": 3, "serverMessageID": 4,
+        })
+        assert result["normalized"]["message"]["message_type"] == "system"
+        assert result["normalized"]["details"]["member_change"]["change_type"] == "join"
+        payloads = [json.loads(job.payload_json) for job in db.scalars(select(TaskJob)).all()]
+        assert any(
+            item.get("command", {}).get("command_name") == "get_chatroom_info"
+            and item["command"].get("params") == {"chatroom_wxid": "123@chatroom"}
+            for item in payloads
+        )
+        # 名册是旧快照，还要按 wxid 查一次成员详情，欢迎卡片才能拿到头像。
+        assert any(
+            item.get("command", {}).get("command_name") == "get_chatroom_member_detail"
+            and item["command"].get("params") == {"chatroom_wxid": "123@chatroom", "member_wxid": "wxid_new"}
+            for item in payloads
+        )
+        assert directory.group_refresh_pending(int(channel.id), "123@chatroom") is True
+        directory.clear_cache()
+
+
 def test_sync_messages_result_ingests_history(session_factory) -> None:
     with tenant_scope(7), open_tenant_session(session_factory) as db:
         channel = _channel(db)

@@ -219,12 +219,13 @@ def ingest_normalized_event(
         sync_wechat_gugatool_chatroom_from_message(db, channel, normalized, conversation=conversation)
         # 新人入群时进程缓存只有入群前的旧名册，必须在派发欢迎任务前重新拉取，
         # 否则头像要等十分钟缓存过期后才可能出现。
+        from app.services.group_features.member_change import is_join_event, parse_member_change
+
         conversation_payload = normalized.get("conversation") or {}
-        message_payload = normalized.get("message") or {}
         room_id = str(conversation_payload.get("external_id") or "").strip()
         if (
             str(conversation_payload.get("chat_type") or "") == "group"
-            and str(message_payload.get("message_type") or "") == "group_member_join"
+            and is_join_event(normalized)
             and room_id.endswith("@chatroom")
         ):
             from app.services.guga_agent.service import enqueue_command
@@ -239,6 +240,24 @@ def ingest_normalized_event(
                 except Exception:  # noqa: BLE001
                     finish_group_refresh(int(channel.id), room_id)
                     logger.exception("enqueue chatroom roster refresh failed", extra={"channel_id": channel.id})
+            # 名册是手机缓存的旧快照，新人往往要在几分钟后才出现；再按 wxid 查一次
+            # 成员详情，欢迎卡片才能在等待窗口内用上头像。
+            joined_members = (parse_member_change(normalized) or {}).get("members") or []
+            for item in joined_members[:3]:
+                member_wxid = str((item or {}).get("external_id") or "").strip()
+                if not member_wxid:
+                    continue
+                try:
+                    enqueue_command(
+                        db, channel, command_name="get_chatroom_member_detail",
+                        params={"chatroom_wxid": room_id, "member_wxid": member_wxid},
+                        priority=6, purpose="chatroom_member",
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "enqueue chatroom member detail failed",
+                        extra={"channel_id": channel.id, "member_wxid": member_wxid},
+                    )
 
     if channel.channel_type == "wechat_ipad":
         from app.services.wechat_ipad.chatrooms import sync_wechat_ipad_chatroom_from_message

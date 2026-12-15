@@ -378,6 +378,17 @@ def accept_command_result(db: Session, channel: Channel, payload: dict[str, Any]
             from app.services.wechat_gugatool_chatrooms import apply_wechat_gugatool_roster_result
 
             apply_wechat_gugatool_roster_result(db, channel, room_id=room_id, result=result)
+    if command_name == "get_chatroom_member_detail":
+        # 新人入群时名册还没刷新时，成员详情能把头像立刻补进群成员表。
+        params = as_object(command.get("params"))
+        room_id = text(params.get("chatroom_wxid"))
+        member_wxid = text(params.get("member_wxid"))
+        if ok and room_id and member_wxid:
+            from app.services.wechat_gugatool_chatrooms import apply_wechat_gugatool_member_result
+
+            apply_wechat_gugatool_member_result(
+                db, channel, room_id=room_id, member_wxid=member_wxid, result=result,
+            )
     if ok and command_name == "get_friend_list":
         from app.services.wechat_gugatool_contacts import apply_wechat_gugatool_friend_list
 
@@ -486,10 +497,12 @@ def ingest_event(db: Session, channel: Channel, payload: dict[str, Any]) -> dict
     result = ingest_inbound_event(db, channel, body, headers={}, source="wechat_gugatool_agent")
     normalized = as_object(result.get("normalized"))
     conversation = as_object(normalized.get("conversation"))
-    message = as_object(normalized.get("message"))
     room_id = text(conversation.get("external_id"))
     # 新人入群必须刷新名册：进程缓存里只有入群前的旧成员，等不到新人头像。
-    member_join = text(message.get("message_type")) == "group_member_join"
+    # 结构化 eventName 和 10002 系统消息都算入群，由成员事件解析统一判断。
+    from app.services.group_features.member_change import is_join_event
+
+    member_join = is_join_event(normalized)
     if (
         not result.get("deduplicated")
         and text(conversation.get("chat_type")) == "group"

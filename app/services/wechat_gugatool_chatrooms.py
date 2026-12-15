@@ -222,6 +222,45 @@ def apply_wechat_gugatool_roster_result(
     return {"updated": True, "chatroom_created": created, "member_created": member_created, "chatroom_id": int(chatroom.id)}
 
 
+def apply_wechat_gugatool_member_result(
+    db: Session,
+    channel: Channel,
+    *,
+    room_id: str,
+    member_wxid: str,
+    result: dict[str, Any],
+) -> bool:
+    """把单个成员资料写回群成员表。
+
+    新人入群时手机名册往往还是旧快照，按 wxid 查一次成员详情能立刻拿到头像；
+    结果晚到时也按成员维度更新，不影响其他成员。
+    """
+
+    payload = result.get("Data") if isinstance(result.get("Data"), dict) else result
+    if not isinstance(payload, dict) or not payload:
+        return False
+    wxid = str(payload.get("MemberWxid") or payload.get("Wxid") or member_wxid or "").strip()
+    room = str(room_id or payload.get("ChatRoomWxid") or "").strip()
+    if not wxid or not room:
+        return False
+    chatroom = db.scalar(
+        select(Chatroom).where(Chatroom.channel_id == channel.id, Chatroom.external_id == room)
+    )
+    if chatroom is None:
+        return False
+    profile = {
+        "wxid": wxid,
+        "name": str(payload.get("Name") or payload.get("NickName") or "").strip(),
+        "nickname": str(payload.get("NickName") or "").strip(),
+        "display_name": str(payload.get("DisplayName") or payload.get("RoomNickName") or "").strip(),
+        "remark": str(payload.get("Remark") or "").strip(),
+        "alias": str(payload.get("Alias") or "").strip(),
+        "avatar_url": public_avatar_url(payload),
+    }
+    _upsert_member(db, channel=channel, chatroom=chatroom, profile=profile, seen_at=now_shanghai())
+    return True
+
+
 def build_wechat_gugatool_chatroom_detail(db: Session, channel: Channel, chatroom: Chatroom) -> dict[str, Any]:
     """群详情页：复用通用构造，只改掉不适用于 iOS 的同步入口和提示。"""
 
