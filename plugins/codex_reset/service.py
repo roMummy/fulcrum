@@ -132,7 +132,7 @@ def load_config(raw: Mapping[str, Any] | None) -> CodexResetConfig:
         notify_probability=_as_bool(data.get("notify_probability"), True),
         probability_alert_percent=_bounded_int(data.get("probability_alert_percent"), 50, 10, 95),
         probability_cooldown_hours=_bounded_int(data.get("probability_cooldown_hours"), 6, 1, 72),
-        daily_summary_enabled=_as_bool(data.get("daily_summary_enabled"), True),
+        daily_summary_enabled=_as_bool(data.get("daily_summary_enabled"), False),
         daily_summary_time=_clock_time(data.get("daily_summary_time"), (9, 0)),
         include_source_link=_as_bool(data.get("include_source_link"), True),
         translate_events=_as_bool(data.get("translate_events"), True),

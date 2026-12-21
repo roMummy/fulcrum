@@ -212,6 +212,7 @@ def test_interval_schedule_defaults_to_30_minutes():
     )
     assert (item.default_interval, item.min_interval, item.max_interval) == (1800, 300, 7200)
     assert service.load_config({}).poll_interval_seconds == 1800
+    assert service.load_config({}).daily_summary_enabled is False
 
 
 def test_scheduled_action_queues_initial_summary_and_saves_state(monkeypatch: pytest.MonkeyPatch):

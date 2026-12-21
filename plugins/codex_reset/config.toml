@@ -2,7 +2,7 @@
 code = "codex_reset"
 display_name = "Codex 重置预测"
 plugin_type = "command"
-version = "1.2.0"
+version = "1.2.1"
 author = "Fulcrum"
 description = "跟踪 codex-reset.com 的 GPT/Codex 重置预测：定时向已启用本插件的群或私聊订阅用户推送 Codex 重置速报、概率预警和每日摘要，也支持发送「重置预测」即时查询。"
 default_enabled = false
@@ -30,7 +30,7 @@ notify_events = true
 notify_probability = true
 probability_alert_percent = 50
 probability_cooldown_hours = 6
-daily_summary_enabled = true
+daily_summary_enabled = false
 daily_summary_time = "09:00"
 include_source_link = true
 translate_events = true
@@ -107,9 +107,10 @@ group = "推送"
 
 [[config.fields]]
 key = "daily_summary_enabled"
-label = "每日预测摘要"
+label = "每日预测摘要（固定推送）"
 kind = "bool"
-default = true
+default = false
+hint = "默认关闭：只在检测到重置/新信号或概率变化时推送；开启后每天固定时间额外推一次摘要。"
 group = "每日摘要"
 
 [[config.fields]]
