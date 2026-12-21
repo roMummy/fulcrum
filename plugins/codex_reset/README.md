@@ -1,0 +1,20 @@
+# Codex Reset Forecast
+
+Tracks the public forecast on [codex-reset.com](https://codex-reset.com/) and pushes updates to groups where this plugin is enabled.
+
+## Usage
+
+1. Enable the plugin for the bot and for the target group in Fulcrum.
+2. The scheduler polls `/api/forecast` every `poll_interval_seconds` (default 300s).
+3. A group receives:
+   - one current forecast right after it is first polled;
+   - a message when a new reset / new alert event appears;
+   - a warning when the 24h probability crosses `probability_alert_percent`;
+   - a daily summary at `daily_summary_time` (Asia/Shanghai).
+4. Send `重置预测` in the group to query the current forecast immediately.
+
+## Data source
+
+All data comes from `https://codex-reset.com/api/forecast`, which aggregates the site's global or new banked reset outlook, verified reset history, cadence, confidence and latest alert. This plugin only formats and pushes that public forecast; it does not calculate an independent prediction.
+
+The site's forecast is experimental and not an official schedule. Messages include the source link when `include_source_link` is enabled.

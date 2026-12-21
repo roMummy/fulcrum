@@ -30,6 +30,7 @@ TARGET_PLUGIN_CODES = {
     "ai_auto_response",
     "annual_report",
     "codex_quota_allocator",
+    "codex_reset",
     "daily_news",
     "daily_ranking",
     "dify",

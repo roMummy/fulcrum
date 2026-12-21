@@ -1,0 +1,143 @@
+[plugin]
+code = "codex_reset"
+display_name = "Codex 重置预测"
+plugin_type = "command"
+version = "1.0.0"
+author = "Fulcrum"
+description = "跟踪 codex-reset.com 的 GPT/Codex 重置预测：定时向已启用本插件的群推送当前预测、重置确认/新信号、24 小时概率预警和每日摘要，也支持发送「重置预测」即时查询。"
+default_enabled = false
+
+[capability]
+channel_types = ["wechat_ipad", "wechat_winauto", "wechat_webridge", "wechat_gugatool", "workwechat", "telegram", "simulator", "openclaw"]
+chat_types = ["group"]
+message_types = ["text"]
+priority = 88
+consume_policy = "stop"
+timeout_ms = 30000
+
+[matcher]
+commands = ["重置预测", "codex重置", "gpt重置"]
+keywords = []
+require_mention = false
+
+[runtime]
+api_base_url = "https://codex-reset.com"
+request_timeout_seconds = 20
+auto_push_enabled = true
+poll_interval_seconds = 300
+push_initial_summary = true
+notify_events = true
+notify_probability = true
+probability_alert_percent = 50
+probability_cooldown_hours = 6
+daily_summary_enabled = true
+daily_summary_time = "09:00"
+include_source_link = true
+
+[[schedule]]
+action = "codex_reset_poll"
+kind = "interval"
+interval_key = "poll_interval_seconds"
+default_interval = 300
+min_interval = 120
+max_interval = 3600
+enabled_key = "auto_push_enabled"
+priority = 70
+high_side_effect = true
+
+[[config.fields]]
+key = "auto_push_enabled"
+label = "开启自动推送"
+kind = "bool"
+default = true
+hint = "开启后按轮询间隔向已启用本插件的群推送预测变化、重置提醒和每日摘要。"
+group = "推送"
+
+[[config.fields]]
+key = "poll_interval_seconds"
+label = "轮询间隔（秒）"
+kind = "number"
+default = 300
+min = 120
+max = 3600
+depends_on = "auto_push_enabled"
+group = "推送"
+
+[[config.fields]]
+key = "push_initial_summary"
+label = "开启后先推一条当前预测"
+kind = "bool"
+default = true
+group = "推送"
+
+[[config.fields]]
+key = "notify_events"
+label = "推送重置/新信号提醒"
+kind = "bool"
+default = true
+group = "推送"
+
+[[config.fields]]
+key = "notify_probability"
+label = "推送高概率预警"
+kind = "bool"
+default = true
+group = "推送"
+
+[[config.fields]]
+key = "probability_alert_percent"
+label = "24 小时概率预警阈值（%）"
+kind = "number"
+default = 50
+min = 10
+max = 95
+depends_on = "notify_probability"
+group = "推送"
+
+[[config.fields]]
+key = "probability_cooldown_hours"
+label = "概率预警冷却（小时）"
+kind = "number"
+default = 6
+min = 1
+max = 72
+depends_on = "notify_probability"
+group = "推送"
+
+[[config.fields]]
+key = "daily_summary_enabled"
+label = "每日预测摘要"
+kind = "bool"
+default = true
+group = "每日摘要"
+
+[[config.fields]]
+key = "daily_summary_time"
+label = "每日摘要时间（北京时间）"
+kind = "time"
+default = "09:00"
+depends_on = "daily_summary_enabled"
+group = "每日摘要"
+
+[[config.fields]]
+key = "api_base_url"
+label = "预测站点地址"
+kind = "url"
+default = "https://codex-reset.com"
+group = "数据源"
+
+[[config.fields]]
+key = "request_timeout_seconds"
+label = "接口超时（秒）"
+kind = "number"
+default = 20
+min = 5
+max = 45
+group = "数据源"
+
+[[config.fields]]
+key = "include_source_link"
+label = "附带来源链接"
+kind = "bool"
+default = true
+group = "数据源"

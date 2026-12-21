@@ -48,6 +48,7 @@ NEW_PLUGIN_CODES = {
     "link_parser",
     "moviepilot",
     "codex_quota_allocator",
+    "codex_reset",
     "daily_ranking",
     "dota2_stats",
     "epic_free",
