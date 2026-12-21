@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
-from app.core.time import now_shanghai
+from app.core.time import ensure_shanghai_datetime, now_shanghai
 from app.models.entities import Channel, Message, TaskJob, WorkWechatContact
 from app.services.task_queue import enqueue_job, parse_job_payload
 from app.services.wechat_gugatool_directory import save_account_profile
@@ -435,7 +435,8 @@ def reap_stale_commands(db: Session, channel: Channel) -> int:
     ).all()
     reaped = 0
     for job in jobs:
-        if job.locked_at and job.locked_at >= current_time - timedelta(seconds=_command_timeout_seconds(job)):
+        locked_at = ensure_shanghai_datetime(job.locked_at) if job.locked_at else None
+        if locked_at and locked_at >= current_time - timedelta(seconds=_command_timeout_seconds(job)):
             # 含大体积 base64 的发送命令按负载大小放宽，手机下载和上传都需要时间。
             continue
         data = parse_job_payload(job)
