@@ -2,7 +2,7 @@
 code = "codex_reset"
 display_name = "Codex 重置预测"
 plugin_type = "command"
-version = "1.0.0"
+version = "1.1.0"
 author = "Fulcrum"
 description = "跟踪 codex-reset.com 的 GPT/Codex 重置预测：定时向已启用本插件的群推送当前预测、重置确认/新信号、24 小时概率预警和每日摘要，也支持发送「重置预测」即时查询。"
 default_enabled = false
@@ -13,7 +13,7 @@ chat_types = ["group"]
 message_types = ["text"]
 priority = 88
 consume_policy = "stop"
-timeout_ms = 30000
+timeout_ms = 60000
 
 [matcher]
 commands = ["重置预测", "codex重置", "gpt重置"]
@@ -24,7 +24,7 @@ require_mention = false
 api_base_url = "https://codex-reset.com"
 request_timeout_seconds = 20
 auto_push_enabled = true
-poll_interval_seconds = 300
+poll_interval_seconds = 1800
 push_initial_summary = true
 notify_events = true
 notify_probability = true
@@ -33,14 +33,15 @@ probability_cooldown_hours = 6
 daily_summary_enabled = true
 daily_summary_time = "09:00"
 include_source_link = true
+translate_events = true
 
 [[schedule]]
 action = "codex_reset_poll"
 kind = "interval"
 interval_key = "poll_interval_seconds"
-default_interval = 300
-min_interval = 120
-max_interval = 3600
+default_interval = 1800
+min_interval = 300
+max_interval = 7200
 enabled_key = "auto_push_enabled"
 priority = 70
 high_side_effect = true
@@ -57,9 +58,9 @@ group = "推送"
 key = "poll_interval_seconds"
 label = "轮询间隔（秒）"
 kind = "number"
-default = 300
-min = 120
-max = 3600
+default = 1800
+min = 300
+max = 7200
 depends_on = "auto_push_enabled"
 group = "推送"
 
@@ -140,4 +141,12 @@ key = "include_source_link"
 label = "附带来源链接"
 kind = "bool"
 default = true
+group = "数据源"
+
+[[config.fields]]
+key = "translate_events"
+label = "英文原文自动翻译"
+kind = "bool"
+default = true
+hint = "使用平台 AI 设置把重置公告原文翻译成中文；未配置 AI 时自动省略译文。"
 group = "数据源"

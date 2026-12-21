@@ -1,6 +1,6 @@
 """Codex/GPT reset forecast polling and group push helpers.
 
-Data source: https://codex-reset.com/api/forecast (public forecast API).
+Data source: https://codex-reset.com (public forecast, timeline APIs).
 """
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping
+from datetime import datetime
+from typing import Any, Callable, Mapping
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -25,22 +27,18 @@ PLUGIN_CODE = "codex_reset"
 SCHEDULE_ACTION_KEY = "codex_reset_poll"
 STATE_NAMESPACE = "codex_reset"
 DEFAULT_API_BASE_URL = "https://codex-reset.com"
+REPORT_TITLE = "Codex重置速报"
+REPORT_DIVIDER = "────────────"
 CONFIDENCE_LABELS = {"low": "低", "medium": "中", "high": "高"}
-ALERT_KIND_LABELS = {
-    "reset": "重置",
-    "banked": "存储重置",
-    "banked_reset": "存储重置",
-    "signal": "强信号",
-    "strong_signal": "强信号",
-    "hint": "暗示",
-}
-ALERT_STATE_LABELS = {
-    "confirmed": "已确认",
-    "observed": "已观测",
-    "pending": "待确认",
-    "teased": "已预告",
+WINDOW_LABEL_ZH = {
+    "within an hour": "1 小时内",
+    "within 30 minutes": "30 分钟内",
+    "within a few hours": "几小时内",
+    "later today": "今天晚些时候",
+    "official hint — timing unspecified": "官方未公布具体时间",
 }
 CLOCK_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+TWEET_URL_RE = re.compile(r"https?://\S+")
 
 
 @dataclass(frozen=True)
@@ -57,6 +55,7 @@ class CodexResetConfig:
     daily_summary_enabled: bool
     daily_summary_time: tuple[int, int]
     include_source_link: bool
+    translate_events: bool
 
 
 @dataclass(frozen=True)
@@ -79,6 +78,9 @@ class ForecastSnapshot:
     alert_summary: str
     alert_url: str
     alert_at: str
+    reset_count: int
+    avg_interval_days: float | None
+    timeline_events: tuple[dict[str, Any], ...]
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
@@ -123,7 +125,7 @@ def load_config(raw: Mapping[str, Any] | None) -> CodexResetConfig:
         api_base_url=_api_base(data.get("api_base_url")),
         request_timeout_seconds=_bounded_int(data.get("request_timeout_seconds"), 20, 5, 45),
         auto_push_enabled=_as_bool(data.get("auto_push_enabled"), True),
-        poll_interval_seconds=_bounded_int(data.get("poll_interval_seconds"), 300, 120, 3600),
+        poll_interval_seconds=_bounded_int(data.get("poll_interval_seconds"), 1800, 300, 7200),
         push_initial_summary=_as_bool(data.get("push_initial_summary"), True),
         notify_events=_as_bool(data.get("notify_events"), True),
         notify_probability=_as_bool(data.get("notify_probability"), True),
@@ -132,18 +134,20 @@ def load_config(raw: Mapping[str, Any] | None) -> CodexResetConfig:
         daily_summary_enabled=_as_bool(data.get("daily_summary_enabled"), True),
         daily_summary_time=_clock_time(data.get("daily_summary_time"), (9, 0)),
         include_source_link=_as_bool(data.get("include_source_link"), True),
+        translate_events=_as_bool(data.get("translate_events"), True),
     )
 
 
-def fetch_forecast(config: CodexResetConfig) -> dict[str, Any]:
+def _fetch_json(config: CodexResetConfig, path: str, *, timeout_seconds: int | None = None) -> dict[str, Any]:
+    timeout = timeout_seconds or config.request_timeout_seconds
     client = PluginHttpClient()
     response = client.request(
         "GET",
-        f"{config.api_base_url}/api/forecast",
+        f"{config.api_base_url}{path}",
         headers={"User-Agent": "fulcrum/1.0", "Accept": "application/json"},
-        connect_timeout_seconds=min(6, config.request_timeout_seconds),
-        total_timeout_seconds=config.request_timeout_seconds,
-        max_response_bytes=2 * 1024 * 1024,
+        connect_timeout_seconds=min(6, timeout),
+        total_timeout_seconds=timeout,
+        max_response_bytes=3 * 1024 * 1024,
         retry_count=1,
     )
     if not 200 <= response.status_code < 300:
@@ -152,6 +156,25 @@ def fetch_forecast(config: CodexResetConfig) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("预测接口响应不是 JSON 对象")
     return payload
+
+
+def fetch_forecast(config: CodexResetConfig) -> dict[str, Any]:
+    return _fetch_json(config, "/api/forecast")
+
+
+def fetch_timeline(config: CodexResetConfig) -> dict[str, Any]:
+    return _fetch_json(config, "/api/timeline", timeout_seconds=min(12, config.request_timeout_seconds))
+
+
+def fetch_snapshot(config: CodexResetConfig) -> ForecastSnapshot:
+    """Fetch forecast first, then timeline (timeline failure only drops optional details)."""
+    forecast = fetch_forecast(config)
+    timeline: dict[str, Any] = {}
+    try:
+        timeline = fetch_timeline(config)
+    except Exception:  # noqa: BLE001 - forecast remains usable without timeline
+        timeline = {}
+    return snapshot_from_payload(forecast, timeline)
 
 
 def _percent_int(value: Any) -> int | None:
@@ -185,7 +208,22 @@ def _probability_range(probs: Mapping[str, Any], key: str) -> tuple[int, int] | 
     return min(lower, upper), max(lower, upper)
 
 
-def snapshot_from_payload(payload: Mapping[str, Any]) -> ForecastSnapshot:
+def _timeline_events(timeline: Mapping[str, Any] | None) -> tuple[dict[str, Any], ...]:
+    raw_events = timeline.get("events") if isinstance(timeline, Mapping) else None
+    if not isinstance(raw_events, list):
+        return ()
+    events = [dict(item) for item in raw_events if isinstance(item, Mapping) and item.get("id")]
+    events.sort(
+        key=lambda item: str(item.get("announced_at") or item.get("date") or ""),
+        reverse=True,
+    )
+    return tuple(events)
+
+
+def snapshot_from_payload(
+    payload: Mapping[str, Any],
+    timeline: Mapping[str, Any] | None = None,
+) -> ForecastSnapshot:
     outlook = payload.get("reset_outlook") if isinstance(payload.get("reset_outlook"), Mapping) else {}
     outlook_probs = outlook.get("probabilities") if isinstance(outlook.get("probabilities"), Mapping) else {}
     top_probs = payload.get("probabilities") if isinstance(payload.get("probabilities"), Mapping) else {}
@@ -196,19 +234,20 @@ def snapshot_from_payload(payload: Mapping[str, Any]) -> ForecastSnapshot:
     if not time_window and isinstance(outlook.get("time_window"), Mapping):
         time_window = outlook.get("time_window")
     alert = payload.get("latest_alert") if isinstance(payload.get("latest_alert"), Mapping) else {}
+
     pace_text = ""
+    pace_days: float | None = None
     pace = outlook.get("pace") if isinstance(outlook.get("pace"), Mapping) else {}
+    try:
+        if pace.get("days") is not None:
+            pace_days = float(pace.get("days"))
+    except (TypeError, ValueError):
+        pace_days = None
     pace_copy = ((pace.get("copy") or {}).get("zh") or {}) if isinstance(pace.get("copy"), Mapping) else {}
     if isinstance(pace_copy, Mapping):
         pace_text = str(pace_copy.get("value") or pace_copy.get("chip") or "").strip()
-    if not pace_text:
-        cadence = payload.get("cadence") if isinstance(payload.get("cadence"), Mapping) else {}
-        try:
-            median = float(cadence.get("recent_median_days"))
-            if median > 0:
-                pace_text = f"近期节奏 ≈ 每 {median:g} 天"
-        except (TypeError, ValueError):
-            pace_text = ""
+    if not pace_text and pace_days:
+        pace_text = f"~{pace_days:.1f}d"
 
     age_days: float | None = None
     try:
@@ -216,6 +255,16 @@ def snapshot_from_payload(payload: Mapping[str, Any]) -> ForecastSnapshot:
             age_days = float(payload.get("age_days"))
     except (TypeError, ValueError):
         age_days = None
+
+    events = _timeline_events(timeline)
+    stats = timeline.get("stats") if isinstance(timeline, Mapping) and isinstance(timeline.get("stats"), Mapping) else {}
+    reset_count = 0
+    try:
+        reset_count = int(stats.get("reset") or 0)
+    except (TypeError, ValueError):
+        reset_count = 0
+    if reset_count <= 0:
+        reset_count = sum(1 for event in events if str(event.get("type") or "").lower() == "reset")
 
     return ForecastSnapshot(
         updated_at=str(payload.get("updated_at") or outlook.get("updated_at") or ""),
@@ -236,14 +285,29 @@ def snapshot_from_payload(payload: Mapping[str, Any]) -> ForecastSnapshot:
         alert_summary=str(alert.get("summary") or "").strip(),
         alert_url=str(alert.get("url") or "").strip(),
         alert_at=str(alert.get("source_at") or alert.get("confirmed_at") or "").strip(),
+        reset_count=reset_count,
+        avg_interval_days=pace_days,
+        timeline_events=events,
     )
 
 
+def _full_time(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return "—"
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(ZoneInfo("Asia/Shanghai"))
+        return parsed.strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        rendered = format_shanghai_time(text)
+        return rendered[:16] if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}", rendered) else rendered
+
+
 def _short_time(value: str) -> str:
-    text = format_shanghai_time(value) if value else "-"
-    if len(text) >= 16 and re.match(r"^\d{4}-\d{2}-\d{2} ", text):
-        return text[5:16]
-    return text
+    full = _full_time(value)
+    return full[5:] if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}", full) else full
 
 
 def _probability_range_text(value: tuple[int, int] | None) -> str:
@@ -255,64 +319,223 @@ def _probability_range_text(value: tuple[int, int] | None) -> str:
 def _reset_summary(snap: ForecastSnapshot) -> str:
     if not snap.last_reset_at:
         return ""
-    text = f"{_short_time(snap.last_reset_at)}（北京时间）"
+    text = _short_time(snap.last_reset_at)
     if snap.age_days is not None:
         text += f"，{snap.age_days:.1f} 天前"
     return text
 
 
-def _alert_line(snap: ForecastSnapshot) -> str:
-    if not snap.alert_summary and not snap.alert_id:
-        return ""
-    parts = []
-    kind = ALERT_KIND_LABELS.get(snap.alert_kind, snap.alert_kind)
-    state = ALERT_STATE_LABELS.get(snap.alert_state, snap.alert_state)
-    labels = " · ".join(item for item in (kind, state) if item)
-    body = snap.alert_summary or "新提醒"
-    if labels:
-        body = f"{labels}：{body}"
-    if snap.alert_at:
-        body += f"（{_short_time(snap.alert_at)} 北京时间）"
-    return body
+def _stats_line(snap: ForecastSnapshot) -> str:
+    count = f"累计 {snap.reset_count} 次" if snap.reset_count else "累计 — 次"
+    since = f"距上次 {snap.age_days:.1f} 天" if snap.age_days is not None else "距上次 — 天"
+    avg = f"平均间隔 {snap.avg_interval_days:.1f} 天" if snap.avg_interval_days else "平均间隔 — 天"
+    return f"📊 {count} · {since} · {avg}"
+
+
+def _readable_tweet(text: Any) -> str:
+    cleaned = TWEET_URL_RE.sub("", str(text or ""))
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _planned_time(event: Mapping[str, Any]) -> str:
+    if event.get("effective_at"):
+        return _full_time(event.get("effective_at"))
+    window = event.get("official_window")
+    if isinstance(window, Mapping):
+        if window.get("target_at"):
+            return _full_time(window.get("target_at"))
+        start = window.get("start_at")
+        end = window.get("end_at")
+        if start and end:
+            return f"{_full_time(start)} ~ {_full_time(end)}"
+        if start:
+            return _full_time(start)
+        label = str(window.get("label") or "").strip()
+        if label:
+            return WINDOW_LABEL_ZH.get(label.lower(), label)
+    return "未公布"
+
+
+def _event_type_label(event: Mapping[str, Any]) -> str:
+    reset_kind = str(event.get("reset_kind") or "").lower()
+    event_type = str(event.get("type") or "").lower()
+    if reset_kind == "banked" or event_type == "credits":
+        return "存储重置"
+    if reset_kind == "hard":
+        return "硬重置"
+    if event_type == "reset":
+        return "常规额度重置"
+    return "重置提醒"
+
+
+def _event_section(event: Mapping[str, Any], snap: ForecastSnapshot) -> tuple[str, str]:
+    reset_kind = str(event.get("reset_kind") or "").lower()
+    event_type = str(event.get("type") or "").lower()
+    announcement_state = str(event.get("announcement_state") or "").lower()
+    observation = str(event.get("observation_result") or "").lower()
+    confirmed = bool(event.get("confirmed")) or snap.alert_state == "confirmed"
+    if reset_kind == "banked" or event_type == "credits":
+        return "🎟️", "存储重置"
+    if announcement_state == "announced":
+        if observation in {"reset_observed", "reset_confirmed"} or confirmed:
+            return "✅", "重置已确认"
+        return "📅", "重置预告"
+    if event_type == "reset":
+        if observation in {"reset_observed", "reset_confirmed"} or confirmed:
+            return "✅", "重置已确认"
+        if snap.alert_kind in {"signal", "strong_signal", "hint"}:
+            return "⚠️", "重置信号"
+        return "📡", "重置新信号"
+    return "📡", "重置新信号"
+
+
+def _event_status(event: Mapping[str, Any], snap: ForecastSnapshot, section: str) -> str:
+    observation = str(event.get("observation_result") or "").lower()
+    announcement_state = str(event.get("announcement_state") or "").lower()
+    confirmed = bool(event.get("confirmed")) or snap.alert_state == "confirmed"
+    if section == "重置预告":
+        return "官方已公告，尚未执行"
+    if section == "重置已确认":
+        if observation.startswith("reset_observed") and not confirmed:
+            return "已观测到重置，等待官方确认"
+        return "官方已确认，已执行"
+    if section == "存储重置":
+        if observation in {"banked_observed", "available", "granted"}:
+            return "存储重置已到账"
+        return "官方已公告存储重置，是否到账以账号用量页为准"
+    if section == "重置信号":
+        return "官方释放强信号，尚未公布具体时间"
+    if announcement_state == "announced":
+        return "官方已公告，尚未执行"
+    if confirmed:
+        return "官方已确认，已执行"
+    return "官方已公告"
+
+
+def _event_report(event: Mapping[str, Any], snap: ForecastSnapshot, config: CodexResetConfig, translation: str = "") -> str:
+    icon, section = _event_section(event, snap)
+    original = _readable_tweet(event.get("summary")) or snap.alert_summary or "—"
+    announced_at = event.get("announced_at") or event.get("date") or snap.alert_at or snap.last_reset_at
+    lines = [
+        REPORT_TITLE,
+        REPORT_DIVIDER,
+        f"{icon} {section}",
+        f"🕐 公告时间 {_full_time(announced_at)}",
+        f"⏳ 计划时间 {_planned_time(event)}",
+        f"🔄 类型：{_event_type_label(event)}",
+        f"📝 原文 {original}",
+    ]
+    if translation:
+        lines.append(f"💬 译文 {translation}")
+    lines.append(f"ℹ️ {_event_status(event, snap, section)}")
+    lines.append(_stats_line(snap))
+    return "\n".join(lines)
+
+
+def format_forecast_report(
+    snap: ForecastSnapshot,
+    config: CodexResetConfig,
+    *,
+    heading: str = "📅 重置预测",
+    intro: str = "",
+) -> str:
+    lines = [REPORT_TITLE, REPORT_DIVIDER]
+    if intro:
+        lines.append(intro)
+    lines.extend([
+        heading,
+        f"🔮 24 小时重置概率：{snap.prob_24h}%{_probability_range_text(snap.range_24h)}",
+        f"🔮 48 小时重置概率：{snap.prob_48h}%{_probability_range_text(snap.range_48h)}",
+    ])
+    reset_text = _reset_summary(snap)
+    if reset_text:
+        lines.append(f"📝 最近重置 {reset_text}")
+    if snap.time_window_label:
+        tz = f"（{snap.time_window_timezone}）" if snap.time_window_timezone else ""
+        lines.append(f"⏳ 常见时段 {snap.time_window_label}{tz}")
+    if snap.confidence:
+        lines.append(f"ℹ️ 模型置信度：{CONFIDENCE_LABELS.get(snap.confidence.lower(), snap.confidence)}")
+    if snap.pace_text:
+        lines.append(f"🔄 近期节奏 {snap.pace_text}")
+    lines.append(_stats_line(snap))
+    if snap.updated_at:
+        lines.append(f"🕐 数据更新 {_short_time(snap.updated_at)}")
+    if config.include_source_link:
+        lines.append("🔗 https://codex-reset.com/")
+    return "\n".join(lines)
 
 
 def format_snapshot_text(
     snap: ForecastSnapshot,
     config: CodexResetConfig,
     *,
-    title: str = "Codex 重置预测",
+    title: str = REPORT_TITLE,
     include_title: bool = True,
 ) -> str:
-    lines: list[str] = []
-    if include_title:
-        lines.append(title)
-    scope_note = "全局或新增存储重置" if snap.probability_scope == "global_or_new_banked" else "全局重置"
-    lines.append(f"未来 24 小时：{snap.prob_24h}%{_probability_range_text(snap.range_24h)}")
-    lines.append(f"未来 48 小时：{snap.prob_48h}%{_probability_range_text(snap.range_48h)}")
-    lines.append(f"口径：{scope_note}")
-    reset_text = _reset_summary(snap)
-    if reset_text:
-        lines.append(f"最近重置：{reset_text}")
-    if snap.time_window_label:
-        tz = f"（{snap.time_window_timezone}）" if snap.time_window_timezone else ""
-        lines.append(f"常见时段：{snap.time_window_label}{tz}")
-    if snap.confidence:
-        conf = CONFIDENCE_LABELS.get(snap.confidence.lower(), snap.confidence)
-        lines.append(f"模型置信度：{conf}")
-    if snap.pace_text:
-        lines.append(f"近期节奏：{snap.pace_text}")
-    alert_text = _alert_line(snap)
-    if alert_text:
-        lines.append(f"最新提醒：{alert_text}")
-    if snap.updated_at:
-        lines.append(f"数据更新：{_short_time(snap.updated_at)}（北京时间）")
-    if config.include_source_link:
-        lines.append("来源：https://codex-reset.com/")
-    return "\n".join(lines)
+    return format_forecast_report(snap, config, heading="📅 重置预测")
 
 
 def _at_or_after(now, clock: tuple[int, int]) -> bool:
     return (now.hour, now.minute) >= clock
+
+
+def _event_by_id(snap: ForecastSnapshot, event_id: str) -> Mapping[str, Any] | None:
+    if not event_id:
+        return None
+    for event in snap.timeline_events:
+        if str(event.get("id") or "") == event_id:
+            return event
+    return None
+
+
+def _pseudo_event(snap: ForecastSnapshot) -> dict[str, Any]:
+    reset_kind = "banked" if snap.alert_kind in {"banked", "banked_reset"} else ""
+    confirmed = snap.alert_state == "confirmed"
+    return {
+        "id": snap.alert_id,
+        "type": "credits" if reset_kind else "reset",
+        "summary": snap.alert_summary,
+        "announced_at": snap.alert_at,
+        "effective_at": None,
+        "official_window": None,
+        "reset_kind": reset_kind,
+        "announcement_state": "announced" if not confirmed else "none",
+        "observation_result": "reset_observed" if confirmed and not reset_kind else "",
+        "confirmed": confirmed,
+        "url": snap.alert_url,
+    }
+
+
+def _translate_event(db: Session | None, context, text: str, config: CodexResetConfig) -> str:
+    cleaned = _readable_tweet(text)
+    if not config.translate_events or not cleaned or db is None:
+        return ""
+    try:
+        from app.services import ai_dispatch
+        from app.services.plugin_runtime.text_generation import PluginTextGenerationClient
+
+        setting = ai_dispatch.get_ai_setting(db)
+        if not ai_dispatch.is_ai_ready(setting):
+            return ""
+        model = ai_dispatch.snapshot_setting(setting)
+        client = PluginTextGenerationClient(
+            api_base=model.api_base, model=model.model, api_key=model.api_key,
+        )
+        tenant_id = getattr(context, "tenant_id", 0) or 0
+        binding_id = getattr(context, "binding_id", 0) or 0
+        generated = client.generate(
+            user_prompt=f"请把下面这条关于 Codex/GPT 重置的推文翻译成简洁自然的中文，只输出译文，不要解释：\n{cleaned[:1200]}",
+            system_prompt="你是翻译助手，只输出中文译文；保留产品名、数字和时间，不要添加评论。",
+            user_id=f"tenant-{tenant_id}:binding-{binding_id}:codex-reset",
+            timeout_seconds=min(15, config.request_timeout_seconds),
+            temperature=0.1,
+            max_tokens=300,
+        )
+        translated = re.sub(r"\s+", " ", str(generated.text or "")).strip().strip('"“”')
+        translated = re.sub(r"^(译文|翻译)[:：]\s*", "", translated).strip()
+        return translated
+    except Exception:  # noqa: BLE001 - translation is optional; keep the original tweet
+        return ""
 
 
 def compute_events(
@@ -321,6 +544,7 @@ def compute_events(
     config: CodexResetConfig,
     *,
     now=None,
+    translator: Callable[[str], str] | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Calculate push messages and next per-group state from a forecast snapshot."""
     current = now or now_shanghai()
@@ -330,12 +554,15 @@ def compute_events(
     above = snap.prob_24h >= threshold
     now_ts = current.timestamp()
     today = current.strftime("%Y-%m-%d")
+    headline = snap.timeline_events[0] if snap.timeline_events else None
+    headline_id = str(headline.get("id") or "") if headline else ""
 
     next_state: dict[str, Any] = {
         "initialized": True,
-        "last_alert_id": snap.alert_id,
-        "last_alert_state": snap.alert_state,
-        "last_reset_at": snap.last_reset_at,
+        "last_alert_id": snap.alert_id or str(previous.get("last_alert_id") or ""),
+        "last_alert_state": snap.alert_state or str(previous.get("last_alert_state") or ""),
+        "last_reset_at": snap.last_reset_at or str(previous.get("last_reset_at") or ""),
+        "last_event_id": headline_id or str(previous.get("last_event_id") or ""),
         "prob_above": above,
         "last_prob_alert_at": float(previous.get("last_prob_alert_at") or 0),
         "last_daily_date": str(previous.get("last_daily_date") or ""),
@@ -344,53 +571,52 @@ def compute_events(
 
     if not initialized:
         if config.push_initial_summary:
-            events.append(
-                "已开启 Codex 重置推送\n" + format_snapshot_text(snap, config, include_title=False)
-            )
+            events.append(format_forecast_report(snap, config, heading="📅 重置预测", intro="已开启 Codex 重置推送"))
         if above:
             next_state["last_prob_alert_at"] = now_ts
         if config.daily_summary_enabled and _at_or_after(current, config.daily_summary_time):
             next_state["last_daily_date"] = today
         return events, next_state
 
+    event_changed = bool(headline_id) and headline_id != str(previous.get("last_event_id") or "")
     alert_changed = bool(snap.alert_id) and (
         snap.alert_id != str(previous.get("last_alert_id") or "")
         or snap.alert_state != str(previous.get("last_alert_state") or "")
     )
     reset_changed = bool(snap.last_reset_at) and snap.last_reset_at != str(previous.get("last_reset_at") or "")
-    if config.notify_events and (alert_changed or reset_changed):
-        is_reset = reset_changed or snap.alert_kind == "reset"
-        lines = ["✅ Codex 已重置" if is_reset else "⚠️ Codex 重置新信号"]
-        if snap.alert_summary:
-            lines.append(snap.alert_summary)
-        if not is_reset and snap.alert_kind:
-            kind = ALERT_KIND_LABELS.get(snap.alert_kind, snap.alert_kind)
-            state_label = ALERT_STATE_LABELS.get(snap.alert_state, snap.alert_state)
-            lines.append("类型：" + " · ".join(item for item in (kind, state_label) if item))
-        if snap.alert_at:
-            lines.append(f"时间：{_short_time(snap.alert_at)}（北京时间）")
-        elif snap.last_reset_at:
-            lines.append(f"时间：{_short_time(snap.last_reset_at)}（北京时间）")
-        lines.append(f"最新预测：24 小时 {snap.prob_24h}% · 48 小时 {snap.prob_48h}%")
-        link = snap.alert_url or ("https://codex-reset.com/" if config.include_source_link else "")
-        if link:
-            lines.append(link)
-        events.append("\n".join(lines))
+    if config.notify_events and (event_changed or alert_changed or reset_changed):
+        if event_changed and headline:
+            report_event: Mapping[str, Any] = headline
+        elif snap.alert_id:
+            report_event = _event_by_id(snap, snap.alert_id) or _pseudo_event(snap)
+        else:
+            report_event = {
+                "id": "reset", "type": "reset", "summary": "",
+                "announced_at": snap.last_reset_at, "confirmed": True,
+                "observation_result": "reset_observed", "reset_kind": "",
+            }
+        translation = ""
+        if translator is not None:
+            original = _readable_tweet(report_event.get("summary")) or snap.alert_summary
+            if original:
+                translation = translator(original)
+        events.append(_event_report(report_event, snap, config, translation))
 
     previous_above = bool(previous.get("prob_above"))
     if config.notify_probability and above and not previous_above:
         last_alert_at = float(previous.get("last_prob_alert_at") or 0)
         if now_ts - last_alert_at >= config.probability_cooldown_hours * 3600:
             lines = [
-                "⚡ Codex 重置概率预警",
-                f"未来 24 小时重置概率升到 {snap.prob_24h}%（阈值 {threshold}%）",
-                f"未来 48 小时：{snap.prob_48h}%",
+                REPORT_TITLE, REPORT_DIVIDER, "⚡ 概率预警",
+                f"🔮 未来 24 小时重置概率升到 {snap.prob_24h}%（阈值 {threshold}%）",
+                f"🔮 未来 48 小时：{snap.prob_48h}%",
             ]
             reset_text = _reset_summary(snap)
             if reset_text:
-                lines.append(f"最近重置：{reset_text}")
+                lines.append(f"📝 最近重置 {reset_text}")
+            lines.append(_stats_line(snap))
             if config.include_source_link:
-                lines.append("来源：https://codex-reset.com/")
+                lines.append("🔗 https://codex-reset.com/")
             events.append("\n".join(lines))
             next_state["last_prob_alert_at"] = now_ts
 
@@ -399,7 +625,7 @@ def compute_events(
         and _at_or_after(current, config.daily_summary_time)
         and next_state["last_daily_date"] != today
     ):
-        events.append("每日 Codex 重置预测\n" + format_snapshot_text(snap, config, include_title=False))
+        events.append(format_forecast_report(snap, config, heading="📅 每日预测"))
         next_state["last_daily_date"] = today
 
     return events, next_state
@@ -547,12 +773,6 @@ def _save_states(
     db.flush()
 
 
-def message_text(config: Mapping[str, Any] | None) -> str:
-    cfg = load_config(config)
-    snapshot = snapshot_from_payload(fetch_forecast(cfg))
-    return format_snapshot_text(snapshot, cfg)
-
-
 def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> PluginExecutionResult:
     if request.action != SCHEDULE_ACTION_KEY:
         return PluginExecutionResult(
@@ -597,7 +817,7 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
         )
 
     try:
-        snapshot = snapshot_from_payload(fetch_forecast(config))
+        snapshot = fetch_snapshot(config)
     except Exception as exc:  # noqa: BLE001 - scheduled result must report a stable failure
         return PluginExecutionResult(
             ok=False,
@@ -608,12 +828,24 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
 
     now = now_shanghai()
     states, rows_by_key = _load_states(db, binding, conversations)
+    translation_cache: dict[str, str] = {}
+
+    def translator(text: str) -> str:
+        key = str(text or "").strip()
+        if not key:
+            return ""
+        if key not in translation_cache:
+            translation_cache[key] = _translate_event(db, request.context, key, config)
+        return translation_cache[key]
+
     messages: dict[int, str] = {}
     state_updates: dict[int, dict[str, Any]] = {}
     for conversation in conversations:
         conversation_id = int(conversation.id)
         previous_state = states.get(conversation_id) or {}
-        events, next_state = compute_events(snapshot, previous_state, config, now=now)
+        events, next_state = compute_events(
+            snapshot, previous_state, config, now=now, translator=translator,
+        )
         if next_state != previous_state:
             state_updates[conversation_id] = next_state
         if events:
@@ -663,7 +895,7 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
     job_ids = list(batch_result.get("job_ids") or [])
     failed_targets = list(batch_result.get("failed_targets") or [])
     queued_count = len(pushed_ids)
-    summary = f"已向 {queued_count} 个群聊创建 Codex 重置预测推送任务。"
+    summary = f"已向 {queued_count} 个群聊创建 Codex 重置速报推送任务。"
     if failed_targets:
         summary += f" {len(failed_targets)} 个群聊创建失败。"
     return PluginExecutionResult(
@@ -680,10 +912,20 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
     )
 
 
-def format_command_reply(config: Mapping[str, Any] | None) -> str:
+def format_command_reply(
+    config: Mapping[str, Any] | None,
+    *,
+    db: Session | None = None,
+    context=None,
+) -> str:
     cfg = load_config(config)
-    snapshot = snapshot_from_payload(fetch_forecast(cfg))
-    return format_snapshot_text(snapshot, cfg)
+    snapshot = fetch_snapshot(cfg)
+    report = format_forecast_report(snapshot, cfg)
+    headline = snapshot.timeline_events[0] if snapshot.timeline_events else None
+    if headline:
+        translation = _translate_event(db, context, str(headline.get("summary") or ""), cfg) if db is not None else ""
+        report += "\n\n" + _event_report(headline, snapshot, cfg, translation)
+    return report
 
 
 __all__ = [
@@ -694,9 +936,11 @@ __all__ = [
     "compute_events",
     "execute_scheduled_action",
     "fetch_forecast",
+    "fetch_snapshot",
+    "fetch_timeline",
     "format_command_reply",
+    "format_forecast_report",
     "format_snapshot_text",
     "load_config",
-    "message_text",
     "snapshot_from_payload",
 ]

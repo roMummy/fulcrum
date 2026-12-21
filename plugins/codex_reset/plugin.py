@@ -46,7 +46,7 @@ def execute_message_action(db: Any, request: PluginExecutionRequest) -> PluginEx
     if request.action != "execute":
         return execute_action(request)
     try:
-        text = format_command_reply(request.config)
+        text = format_command_reply(request.config, db=db, context=request.context)
     except Exception as exc:  # noqa: BLE001 - command must always answer with a stable error
         return _text_result(
             f"Codex 重置预测暂时获取失败（{type(exc).__name__}），请稍后再试。",
