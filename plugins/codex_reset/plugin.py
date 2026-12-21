@@ -10,10 +10,13 @@ from plugins.codex_reset.service import (
     execute_scheduled_action as _execute_scheduled_action,
     format_command_reply,
     load_config,
+    resolve_operation,
+    subscribe_direct,
+    unsubscribe_direct,
 )
 
 CODE = PLUGIN_CODE
-COMMANDS = ("重置预测", "codex重置", "gpt重置")
+COMMANDS = ("重置预测", "codex重置", "gpt重置", "订阅重置", "取消订阅重置")
 
 
 def execute_action(request: PluginExecutionRequest) -> PluginExecutionResult:
@@ -45,6 +48,11 @@ def execute_action(request: PluginExecutionRequest) -> PluginExecutionResult:
 def execute_message_action(db: Any, request: PluginExecutionRequest) -> PluginExecutionResult:
     if request.action != "execute":
         return execute_action(request)
+    operation = resolve_operation(request.payload)
+    if operation == "subscribe":
+        return subscribe_direct(db, request)
+    if operation == "unsubscribe":
+        return unsubscribe_direct(db, request)
     try:
         text = format_command_reply(request.config, db=db, context=request.context)
     except Exception as exc:  # noqa: BLE001 - command must always answer with a stable error

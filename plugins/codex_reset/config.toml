@@ -2,21 +2,21 @@
 code = "codex_reset"
 display_name = "Codex 重置预测"
 plugin_type = "command"
-version = "1.1.0"
+version = "1.2.0"
 author = "Fulcrum"
-description = "跟踪 codex-reset.com 的 GPT/Codex 重置预测：定时向已启用本插件的群推送当前预测、重置确认/新信号、24 小时概率预警和每日摘要，也支持发送「重置预测」即时查询。"
+description = "跟踪 codex-reset.com 的 GPT/Codex 重置预测：定时向已启用本插件的群或私聊订阅用户推送 Codex 重置速报、概率预警和每日摘要，也支持发送「重置预测」即时查询。"
 default_enabled = false
 
 [capability]
 channel_types = ["wechat_ipad", "wechat_winauto", "wechat_webridge", "wechat_gugatool", "workwechat", "telegram", "simulator", "openclaw"]
-chat_types = ["group"]
+chat_types = ["group", "direct"]
 message_types = ["text"]
 priority = 88
 consume_policy = "stop"
 timeout_ms = 60000
 
 [matcher]
-commands = ["重置预测", "codex重置", "gpt重置"]
+commands = ["重置预测", "codex重置", "gpt重置", "订阅重置", "取消订阅重置"]
 keywords = []
 require_mention = false
 

@@ -260,3 +260,68 @@ def test_scheduled_action_queues_initial_summary_and_saves_state(monkeypatch: py
     assert "24 小时重置概率：17%" in queued["payloads"][0]["content"]
     assert saved[11]["initialized"] is True
     assert saved[11]["last_event_id"] == "evt-announce"
+
+
+def test_manifest_supports_direct_chat_and_subscription_commands():
+    from app.services.plugin_manifest import parse_manifest
+
+    path = Path(__file__).resolve().parents[1] / "plugins/codex_reset/config.toml"
+    manifest = parse_manifest(path.read_text(encoding="utf-8"))
+    assert manifest["capability"]["chat_types"] == ["group", "direct"]
+    assert "订阅重置" in manifest["matcher"]["commands"]
+    assert "取消订阅重置" in manifest["matcher"]["commands"]
+
+
+def test_direct_subscribe_command_stores_subscription(monkeypatch: pytest.MonkeyPatch):
+    binding = SimpleNamespace(id=7, tenant_id=1, bot_id=3)
+    conversation = SimpleNamespace(
+        id=11, tenant_id=1, bot_id=3, channel_id=4,
+        external_id="wxid_user", chat_type="direct",
+    )
+    added = []
+
+    class FakeDB:
+        def get(self, model, _id):
+            return conversation if model.__name__ == "Conversation" else binding
+
+        def scalar(self, _stmt):
+            return None
+
+        def add(self, row):
+            added.append(row)
+
+        def flush(self):
+            return None
+
+    monkeypatch.setattr(service, "format_command_reply", lambda *a, **k: "预测示例")
+    context = PluginExecutionContext(tenant_id=1, binding_id=7, bot_id=3, conversation_id=11)
+    request = PluginExecutionRequest(
+        action="execute", config={}, payload={"command_name": "订阅重置"}, context=context,
+    )
+    result = plugin.execute_message_action(FakeDB(), request)
+    assert result.output["provider_status"] == "subscribed"
+    assert "已开启个人 Codex 重置速报订阅" in result.output["reply_text"]
+    assert "预测示例" in result.output["reply_text"]
+    assert len(added) == 1
+    assert added[0].namespace == service.SUBSCRIPTION_NAMESPACE
+    assert added[0].state_key == "direct:11"
+    assert '"subscribed": true' in added[0].payload_json
+
+
+def test_group_chat_rejects_personal_subscription():
+    binding = SimpleNamespace(id=7, tenant_id=1, bot_id=3)
+    conversation = SimpleNamespace(
+        id=11, tenant_id=1, bot_id=3, channel_id=4,
+        external_id="room@chatroom", chat_type="group",
+    )
+
+    class FakeDB:
+        def get(self, model, _id):
+            return conversation if model.__name__ == "Conversation" else binding
+
+    context = PluginExecutionContext(tenant_id=1, binding_id=7, bot_id=3, conversation_id=11)
+    request = PluginExecutionRequest(
+        action="execute", config={}, payload={"command_name": "订阅重置"}, context=context,
+    )
+    result = plugin.execute_message_action(FakeDB(), request)
+    assert "私聊" in result.output["reply_text"]

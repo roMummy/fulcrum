@@ -26,6 +26,7 @@ from app.services.plugin_scopes import plugin_group_conversation_enabled
 PLUGIN_CODE = "codex_reset"
 SCHEDULE_ACTION_KEY = "codex_reset_poll"
 STATE_NAMESPACE = "codex_reset"
+SUBSCRIPTION_NAMESPACE = "codex_reset_subscription"
 DEFAULT_API_BASE_URL = "https://codex-reset.com"
 REPORT_TITLE = "Codex重置速报"
 REPORT_DIVIDER = "────────────"
@@ -633,7 +634,71 @@ def compute_events(
 
 def _state_key(conversation: Conversation) -> str:
     raw = f"{conversation.channel_id}:{conversation.external_id}".encode("utf-8")
-    return "group:" + hashlib.sha256(raw).hexdigest()[:32]
+    prefix = "direct" if str(getattr(conversation, "chat_type", "") or "").strip().lower() == "direct" else "group"
+    return prefix + ":" + hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _subscription_key(conversation: Conversation) -> str:
+    return f"direct:{int(conversation.id)}"
+
+
+def resolve_operation(payload: Mapping[str, Any] | None) -> str:
+    """Map the matched command to subscribe / unsubscribe / query."""
+    data = payload if isinstance(payload, Mapping) else {}
+    name = str(data.get("command_name") or "").strip().lstrip("/#")
+    content = str(data.get("content") or data.get("message_text") or "").strip()
+    token = name or (content.split(maxsplit=1)[0].lstrip("/#") if content else "")
+    if token == "订阅重置":
+        return "subscribe"
+    if token in {"取消订阅重置", "取消重置订阅"}:
+        return "unsubscribe"
+    return "query"
+
+
+def _is_subscribed(db: Session, binding: BotPlugin, conversation_id: int) -> bool:
+    row = db.scalar(
+        select(PluginStateRecord).where(
+            PluginStateRecord.tenant_id == binding.tenant_id,
+            PluginStateRecord.bot_plugin_id == binding.id,
+            PluginStateRecord.namespace == SUBSCRIPTION_NAMESPACE,
+            PluginStateRecord.state_key == f"direct:{int(conversation_id)}",
+        )
+    )
+    return bool(row and _parse_json_object(row.payload_json).get("subscribed"))
+
+
+def _set_subscription(db: Session, binding: BotPlugin, conversation: Conversation, subscribed: bool) -> None:
+    key = _subscription_key(conversation)
+    row = db.scalar(
+        select(PluginStateRecord).where(
+            PluginStateRecord.tenant_id == binding.tenant_id,
+            PluginStateRecord.bot_plugin_id == binding.id,
+            PluginStateRecord.namespace == SUBSCRIPTION_NAMESPACE,
+            PluginStateRecord.state_key == key,
+        )
+    )
+    payload = json.dumps(
+        {
+            "subscribed": subscribed,
+            "conversation_id": int(conversation.id),
+            "updated_at": now_shanghai().isoformat(),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    if row is None:
+        db.add(
+            PluginStateRecord(
+                tenant_id=binding.tenant_id,
+                bot_plugin_id=binding.id,
+                namespace=SUBSCRIPTION_NAMESPACE,
+                state_key=key,
+                payload_json=payload,
+            )
+        )
+    else:
+        row.payload_json = payload
+    db.flush()
 
 
 def _parse_json_object(raw: Any) -> dict[str, Any]:
@@ -650,11 +715,38 @@ def _parse_json_object(raw: Any) -> dict[str, Any]:
 
 def _resolve_target_conversations(
     db: Session,
-    bot_id: int,
+    binding: BotPlugin,
     *,
     conversation_id: int | None = None,
 ) -> list[Conversation]:
-    statement = (
+    """Groups with the plugin enabled plus direct chats that explicitly subscribed."""
+    bot_id = int(binding.bot_id)
+
+    def _allowed(conversation: Conversation) -> bool:
+        channel = db.get(Channel, int(conversation.channel_id or 0))
+        if channel is None:
+            return False
+        if str(conversation.chat_type or "").strip().lower() == "direct":
+            if not _is_subscribed(db, binding, int(conversation.id)):
+                return False
+        elif str(conversation.chat_type or "").strip().lower() != "group":
+            return False
+        return plugin_group_conversation_enabled(
+            db, channel=channel, conversation=conversation, plugin_code=PLUGIN_CODE
+        )
+
+    if conversation_id:
+        conversation = db.get(Conversation, int(conversation_id))
+        if conversation is None or int(conversation.bot_id) != bot_id:
+            return []
+        if str(conversation.chat_type or "").strip().lower() not in {"group", "direct"}:
+            return []
+        channel = db.get(Channel, int(conversation.channel_id or 0))
+        if channel is None or not channel.is_enabled:
+            return []
+        return [conversation] if _allowed(conversation) else []
+
+    group_stmt = (
         select(Conversation)
         .join(Channel, Channel.id == Conversation.channel_id)
         .where(
@@ -664,19 +756,100 @@ def _resolve_target_conversations(
         )
         .order_by(Conversation.id.asc())
     )
-    if conversation_id:
-        statement = statement.where(Conversation.id == conversation_id)
-    rows = list(db.scalars(statement).all())
-    result: list[Conversation] = []
-    for conversation in rows:
-        channel = db.get(Channel, int(conversation.channel_id or 0))
-        if channel is None:
-            continue
-        if plugin_group_conversation_enabled(
-            db, channel=channel, conversation=conversation, plugin_code=PLUGIN_CODE
-        ):
-            result.append(conversation)
+    result = [item for item in db.scalars(group_stmt).all() if _allowed(item)]
+
+    sub_rows = db.scalars(
+        select(PluginStateRecord).where(
+            PluginStateRecord.tenant_id == binding.tenant_id,
+            PluginStateRecord.bot_plugin_id == binding.id,
+            PluginStateRecord.namespace == SUBSCRIPTION_NAMESPACE,
+        )
+    ).all()
+    subscribed_ids = sorted({
+        int(_parse_json_object(row.payload_json).get("conversation_id") or 0)
+        for row in sub_rows
+        if _parse_json_object(row.payload_json).get("subscribed")
+    } - {0})
+    if subscribed_ids:
+        direct_stmt = (
+            select(Conversation)
+            .join(Channel, Channel.id == Conversation.channel_id)
+            .where(
+                Conversation.id.in_(tuple(subscribed_ids)),
+                Conversation.bot_id == bot_id,
+                Conversation.chat_type == "direct",
+                Channel.is_enabled.is_(True),
+            )
+            .order_by(Conversation.id.asc())
+        )
+        result.extend(item for item in db.scalars(direct_stmt).all() if _allowed(item))
     return result
+
+
+def _conversation_for_subscription(
+    db: Session, request: PluginExecutionRequest
+) -> tuple[BotPlugin | None, Conversation | None, str]:
+    context = request.context
+    if context is None or not context.conversation_id:
+        return None, None, "个人订阅只能在私聊会话中操作。"
+    binding = db.get(BotPlugin, int(context.binding_id))
+    if (
+        binding is None
+        or int(binding.tenant_id) != int(context.tenant_id)
+        or int(binding.bot_id) != int(context.bot_id)
+    ):
+        return None, None, "插件绑定不存在。"
+    conversation = db.get(Conversation, int(context.conversation_id))
+    if (
+        conversation is None
+        or int(conversation.tenant_id) != int(context.tenant_id)
+        or int(conversation.bot_id) != int(context.bot_id)
+    ):
+        return None, None, "当前会话不存在。"
+    if str(conversation.chat_type or "").strip().lower() != "direct":
+        return None, None, "个人订阅请在与机器人的私聊中发送「订阅重置」。"
+    return binding, conversation, ""
+
+
+def subscribe_direct(db: Session, request: PluginExecutionRequest, *, include_report: bool = True) -> PluginExecutionResult:
+    binding, conversation, error = _conversation_for_subscription(db, request)
+    if error or binding is None or conversation is None:
+        return PluginExecutionResult(
+            ok=True, status="completed", message=error,
+            output={"provider_status": "subscription_requires_direct",
+                    "reply_text": error,
+                    "replies": standard_replies([text_reply(error)])},
+        )
+    _set_subscription(db, binding, conversation, True)
+    reply = "已开启个人 Codex 重置速报订阅，后续将在私聊推送重置速报/每日预测。\n发送「取消订阅重置」可关闭。"
+    if include_report:
+        try:
+            reply += "\n\n" + format_command_reply(request.config, db=db, context=request.context)
+        except Exception:  # noqa: BLE001 - subscription is already saved
+            reply += "\n\n当前预测暂时获取失败，后续轮询会继续推送。"
+    return PluginExecutionResult(
+        ok=True, status="completed", message="已开启个人 Codex 重置速报订阅。",
+        output={"provider_status": "subscribed", "reply_text": reply,
+                "replies": standard_replies([text_reply(reply)])},
+    )
+
+
+def unsubscribe_direct(db: Session, request: PluginExecutionRequest) -> PluginExecutionResult:
+    binding, conversation, error = _conversation_for_subscription(db, request)
+    if error or binding is None or conversation is None:
+        return PluginExecutionResult(
+            ok=True, status="completed", message=error,
+            output={"provider_status": "subscription_requires_direct",
+                    "reply_text": error,
+                    "replies": standard_replies([text_reply(error)])},
+        )
+    _set_subscription(db, binding, conversation, False)
+    reply = "已取消个人 Codex 重置速报订阅。"
+    return PluginExecutionResult(
+        ok=True, status="completed", message=reply,
+        output={"provider_status": "unsubscribed", "reply_text": reply,
+                "replies": standard_replies([text_reply(reply)])},
+    )
 
 
 def _schedule_override_chatrooms(db: Session, binding: BotPlugin) -> set[int]:
@@ -802,7 +975,7 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
 
     targeted_conversation_id = int(request.context.conversation_id) if request.context.conversation_id else None
     conversations = _resolve_target_conversations(
-        db, binding.bot_id, conversation_id=targeted_conversation_id
+        db, binding, conversation_id=targeted_conversation_id
     )
     if not targeted_conversation_id and conversations:
         conversations = _exclude_override_chatrooms(
@@ -812,7 +985,7 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
         return PluginExecutionResult(
             ok=True,
             status="skipped",
-            message="没有已开启 Codex 重置预测的群聊。",
+            message="没有已开启 Codex 重置预测的群聊或私聊订阅。",
             output={"reason": "no_target_conversations", "target_count": 0, "queued_conversation_count": 0},
         )
 
@@ -895,7 +1068,7 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
     job_ids = list(batch_result.get("job_ids") or [])
     failed_targets = list(batch_result.get("failed_targets") or [])
     queued_count = len(pushed_ids)
-    summary = f"已向 {queued_count} 个群聊创建 Codex 重置速报推送任务。"
+    summary = f"已向 {queued_count} 个会话创建 Codex 重置速报推送任务。"
     if failed_targets:
         summary += f" {len(failed_targets)} 个群聊创建失败。"
     return PluginExecutionResult(
@@ -942,5 +1115,8 @@ __all__ = [
     "format_forecast_report",
     "format_snapshot_text",
     "load_config",
+    "resolve_operation",
     "snapshot_from_payload",
+    "subscribe_direct",
+    "unsubscribe_direct",
 ]

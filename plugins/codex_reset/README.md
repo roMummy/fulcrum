@@ -12,6 +12,7 @@ Tracks the public forecast on [codex-reset.com](https://codex-reset.com/) and pu
    - a warning when the 24h probability crosses `probability_alert_percent`;
    - a daily summary at `daily_summary_time` (Asia/Shanghai).
 4. Send `重置预测` in the group to query the current forecast and latest event report immediately.
+5. Personal subscription: send `订阅重置` to the bot in a direct chat to receive the same speed reports privately; send `取消订阅重置` to stop. Group chats with the plugin enabled are pushed automatically and need no subscription command.
 
 ## Data source
 
