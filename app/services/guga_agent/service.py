@@ -323,6 +323,11 @@ def claim_commands(
                 "params": as_object(command.get("params")),
             }
         )
+        if job.related_type == "webridge_friend_request":
+            # 凭据已经放进待下发命令，落库载荷里立刻擦除，避免停在 running 时仍留明文。
+            from app.services.wechat_webridge.friend_requests import scrub_job_credentials
+
+            scrub_job_credentials(job)
         if len(commands) >= max(1, min(int(limit or 5), 20)):
             break
     db.commit()
@@ -356,6 +361,19 @@ def accept_command_result(db: Session, channel: Channel, payload: dict[str, Any]
         return {"ok": True, "accepted": False, "deduplicated": False}
     if job.status in {"completed", "failed"}:
         return {"ok": True, "accepted": True, "deduplicated": True, "job_id": int(job.id), "status": job.status}
+    # 好友申请 / 入群邀请复用统一状态机；先由专用处理器落状态、脱敏并结算任务。
+    if job.related_type == "webridge_friend_request":
+        from app.services.wechat_webridge.friend_requests import handle_command_result as handle_friend_request_result
+
+        handle_friend_request_result(db, channel, job, payload)
+        db.commit()
+        return {"ok": True, "accepted": True, "deduplicated": False, "job_id": int(job.id), "status": job.status}
+    if job.related_type == "webridge_group_invitation":
+        from app.services.wechat_webridge.group_invitations import handle_command_result as handle_group_invitation_result
+
+        handle_group_invitation_result(db, channel, job, payload)
+        db.commit()
+        return {"ok": True, "accepted": True, "deduplicated": False, "job_id": int(job.id), "status": job.status}
     data = parse_job_payload(job)
     command = as_object(data.get("command"))
     command_name = text(command.get("command_name"))
@@ -442,6 +460,14 @@ def reap_stale_commands(db: Session, channel: Channel) -> int:
         data = parse_job_payload(job)
         if int(data.get("channel_id") or 0) != int(channel.id):
             continue
+        if job.related_type == "webridge_friend_request":
+            from app.services.wechat_webridge.friend_requests import handle_command_timeout as handle_friend_request_timeout
+
+            handle_friend_request_timeout(db, channel, job)
+        elif job.related_type == "webridge_group_invitation":
+            from app.services.wechat_webridge.group_invitations import handle_command_timeout as handle_group_invitation_timeout
+
+            handle_group_invitation_timeout(db, channel, job)
         job.status = "failed"
         job.error_message = "guga_agent_command_timeout"
         job.finished_at = now_shanghai()
@@ -488,6 +514,12 @@ def ingest_event(db: Session, channel: Channel, payload: dict[str, Any]) -> dict
     from app.services.channel_events import ingest_inbound_event
 
     event_name = text(payload.get("event_name")) or "message.received"
+    if event_name in {"friend_request", "friend.request", "friend_request.received"}:
+        from app.services.wechat_webridge.friend_requests import receive as receive_friend_request
+
+        receive_friend_request(db, channel, payload)
+        db.commit()
+        return {"ok": True, "ignored": True, "reason": "gugatool_friend_request_captured"}
     body = as_object(payload.get("body"))
     # 手机只上报消息/撤回两类事件;body 与直连 Msg/Sync 的 item 结构一致,
     # 因此可以直接复用适配器里已有的 normalize 实现。

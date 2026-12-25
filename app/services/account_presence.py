@@ -30,6 +30,8 @@ def build_account_presence(channel: Channel, *, now: datetime | None = None) -> 
     runtime = runtime if isinstance(runtime, dict) else {}
     bridge = runtime.get("webridge")
     bridge = bridge if isinstance(bridge, dict) else {}
+    guga = runtime.get("guga_agent")
+    guga = guga if isinstance(guga, dict) else {}
     telegram = runtime.get("telegram_polling")
     telegram = telegram if isinstance(telegram, dict) else {}
 
@@ -44,6 +46,10 @@ def build_account_presence(channel: Channel, *, now: datetime | None = None) -> 
         # 微桥的轮询存活时间存在独立快照里，通用时间字段通常为空。
         activity = [bridge.get("last_seen_at")]
         reported_offline = bridge.get("online") is False
+    elif channel.channel_type == "wechat_gugatool" and guga:
+        # 咕嘎助手手机端的长轮询/事件心跳同样存在独立快照里。
+        activity = [guga.get("last_seen_at")]
+        reported_offline = guga.get("online") is False
     elif channel.channel_type == "wechat_ipad":
         timeout = timedelta(minutes=10)
         # 同步失败也会写 last_message_sync_at；扫码期间还可能保留旧心跳。

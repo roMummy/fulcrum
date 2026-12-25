@@ -1,4 +1,4 @@
-"""微桥 8080 后台入群邀请收件箱与查询/同意加群操作路由。"""
+"""微桥 / 咕嘎助手后台入群邀请收件箱与查询/同意加群操作路由。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse
 
 from app.services.ops import record_audit
 from app.services.saas_auth import has_tenant_role
+from app.services.guga_agent import service as guga_service
 from app.services.wechat_webridge import group_invitations, service as webridge_service, wakeup
 from app.web.auth_common import require_tenant_csrf
 from app.web.shared.access import enforce_role, get_session
@@ -50,7 +51,10 @@ def group_invitations_inbox(
         for ch in group_invitations.active_webridge_channels(db, user.tenant_id):
             if channel_id and int(ch.id) != int(channel_id):
                 continue
-            reaped += webridge_service.reap_stale_commands(db, ch)
+            if ch.channel_type == "wechat_gugatool":
+                reaped += guga_service.reap_stale_commands(db, ch)
+            else:
+                reaped += webridge_service.reap_stale_commands(db, ch)
         if reaped:
             db.commit()
         view = group_invitations.build_invitations_page(
@@ -92,12 +96,13 @@ def _handle_invitation_action(
     action: str,
     csrf_token: str,
     return_to: str,
+    url_prefix: str = "wechat-webridge",
 ):
     user = enforce_role(request, "ops")
     audit_action = (
-        "channel.wechat-webridge.group-invitation-query"
+        f"channel.{url_prefix}.group-invitation-query"
         if action == "query"
-        else "channel.wechat-webridge.group-invitation-accept"
+        else f"channel.{url_prefix}.group-invitation-accept"
     )
     redirect_url = safe_return_to(return_to, "/chatrooms/invitations")
     with get_session() as db:
@@ -168,4 +173,42 @@ def accept_group_invitation_action(
         action="accept",
         csrf_token=csrf_token,
         return_to=return_to,
+    )
+
+
+@router.post("/channels/{channel_id}/wechat-gugatool/invitations/{invitation_id}/query")
+def query_gugatool_invitation_action(
+    request: Request,
+    channel_id: int,
+    invitation_id: int,
+    csrf_token: str = Form(""),
+    return_to: str = Form(""),
+):
+    return _handle_invitation_action(
+        request,
+        channel_id=channel_id,
+        invitation_id=invitation_id,
+        action="query",
+        csrf_token=csrf_token,
+        return_to=return_to,
+        url_prefix="wechat-gugatool",
+    )
+
+
+@router.post("/channels/{channel_id}/wechat-gugatool/invitations/{invitation_id}/accept")
+def accept_gugatool_invitation_action(
+    request: Request,
+    channel_id: int,
+    invitation_id: int,
+    csrf_token: str = Form(""),
+    return_to: str = Form(""),
+):
+    return _handle_invitation_action(
+        request,
+        channel_id=channel_id,
+        invitation_id=invitation_id,
+        action="accept",
+        csrf_token=csrf_token,
+        return_to=return_to,
+        url_prefix="wechat-gugatool",
     )

@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{# 微桥入群邀请收件箱：集中展示私聊收到的群邀请卡片，按需查询详情或手动同意加入。 #}
+{# 入群邀请收件箱（微桥 / 咕嘎助手）：集中展示私聊收到的群邀请卡片，按需查询详情或手动同意加入。 #}
 {% block back %}<a class="page-back" href="{{ back_href|default('/chatrooms', true) }}" title="返回" aria-label="返回"><span class="i i-arrow-left" aria-hidden="true"></span></a>{% endblock %}
 {% block hero_actions %}
 {% set c = counts|default({}, true) %}
@@ -136,7 +136,7 @@
                 </a>
                 {% endif %}
                 {% if can_edit and row.can_query %}
-                <form method="post" action="/channels/{{ row.channel_id }}/wechat-webridge/invitations/{{ row.id }}/query" data-action-feedback data-refresh-on-error="1">
+                <form method="post" action="{{ row.query_url or ('/channels/' ~ row.channel_id ~ '/wechat-webridge/invitations/' ~ row.id ~ '/query') }}" data-action-feedback data-refresh-on-error="1">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <input type="hidden" name="return_to" value="{{ current_list_url }}" />
                   <button class="btn btn-small btn-secondary" type="submit" title="查询邀请详情与最新群状态">
@@ -146,7 +146,7 @@
                 </form>
                 {% endif %}
                 {% if can_edit and row.can_accept %}
-                <form method="post" action="/channels/{{ row.channel_id }}/wechat-webridge/invitations/{{ row.id }}/accept" data-action-feedback data-refresh-on-error="1">
+                <form method="post" action="{{ row.accept_url or ('/channels/' ~ row.channel_id ~ '/wechat-webridge/invitations/' ~ row.id ~ '/accept') }}" data-action-feedback data-refresh-on-error="1">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <input type="hidden" name="return_to" value="{{ current_list_url }}" />
                   <button class="btn btn-small" type="submit">
@@ -171,7 +171,7 @@
   {% endif %}
   {% else %}
   <div class="inv-empty">
-    <p class="muted-text">{{ '当前筛选条件下没有入群邀请。' if (cur_channel_id or cur_status) else '暂无入群邀请。微桥在线账号收到私聊群邀请后，会出现在这里。' }}</p>
+    <p class="muted-text">{{ '当前筛选条件下没有入群邀请。' if (cur_channel_id or cur_status) else '暂无入群邀请。支持入群邀请的在线账号收到私聊群邀请后，会出现在这里。' }}</p>
     {% if cur_channel_id or cur_status %}
     <a class="btn btn-secondary" href="/chatrooms/invitations{% if back_href and back_href != '/chatrooms' %}?return_to={{ back_href|urlencode }}{% endif %}">清除筛选</a>
     {% endif %}

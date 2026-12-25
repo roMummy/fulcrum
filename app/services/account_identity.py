@@ -24,8 +24,11 @@ def account_identity(channel: Channel) -> dict[str, Any]:
     runtime = runtime if isinstance(runtime, dict) else {}
     connection = runtime.get("account_connection") if isinstance(runtime.get("account_connection"), dict) else {}
     bridge = runtime.get("webridge") if isinstance(runtime.get("webridge"), dict) else {}
+    guga = runtime.get("guga_agent") if isinstance(runtime.get("guga_agent"), dict) else {}
     profile = runtime.get("account_profile") if isinstance(runtime.get("account_profile"), dict) else {}
-    account_id = str(connection.get("account_id") or bridge.get("account_id") or profile.get("account_id") or "").strip()
+    account_id = str(
+        connection.get("account_id") or bridge.get("account_id") or guga.get("account_id") or profile.get("account_id") or ""
+    ).strip()
     if channel.channel_type == "wechat_ipad":
         from app.services.wechat_ipad.common import _parse_json, _resolve_wxid
 

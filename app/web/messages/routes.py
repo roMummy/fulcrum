@@ -264,7 +264,7 @@ def load_conversation_messages(db: Session, conversation_id: int, *, before_id: 
     channel = db.get(Channel, conversation.channel_id) if conversation and conversation.channel_id else None
     invitations_by_msg_id = (
         webridge_group_invitations.lookup_for_messages(db, channel, rows, can_edit=can_edit)
-        if conversation and conversation.chat_type == "direct" and channel and channel.channel_type == "wechat_webridge" and rows
+        if conversation and conversation.chat_type == "direct" and channel and channel.channel_type in {"wechat_webridge", "wechat_gugatool"} and rows
         else {}
     )
     views = {}

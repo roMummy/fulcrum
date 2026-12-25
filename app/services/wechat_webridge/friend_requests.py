@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 from typing import Any
@@ -83,9 +84,9 @@ def is_friend_request_event(payload: dict[str, Any]) -> bool:
     body = _body(payload)
     event_name = text(payload.get("event_name") or payload.get("event_type") or body.get("event_name")).lower()
     msg_type = text(body.get("msg_type") or body.get("message_type")).lower()
-    if event_name == "friend_request" or msg_type == "friend_request":
+    if event_name in {"friend_request", "friend.request", "friend_request.received"} or msg_type == "friend_request":
         return True
-    if _int_or_none(body.get("raw_message_type")) == 37:
+    if _int_or_none(body.get("raw_message_type")) == 37 or _int_or_none(body.get("messageType")) == 37:
         return True
     for key in ("source_xml", "content_xml", "content"):
         if _looks_like_friend_request_xml(body.get(key)):
@@ -99,9 +100,19 @@ def _parse_safe_xml(raw: Any) -> dict[str, str]:
     cleaned = raw.strip()
     if not cleaned or len(cleaned) > 65536:
         return {}
+    if "&lt;msg" in cleaned[:256]:
+        # 咕嘎助手个别版本会把微信 XML 再转义一层。
+        cleaned = html.unescape(cleaned).strip()
     upper = cleaned.upper()
     if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
         return {}
+    if not cleaned.startswith("<msg") or cleaned.startswith("<msg>"):
+        # 群/私聊 XML 可能带 "wxid:\n" 前缀，也可能是 <msg><appmsg> 包装；只截微信好友申请根节点。
+        match = re.search(r"<msg\b[^>]*(?:/>|>[\s\S]*?</msg>)", cleaned, re.IGNORECASE)
+        if match:
+            candidate = match.group(0)
+            if "ENCRYPTUSERNAME=" in candidate.upper() or "TICKET=" in candidate.upper():
+                cleaned = candidate
     try:
         root = ElementTree.fromstring(cleaned)
     except (ElementTree.ParseError, ValueError):
@@ -148,19 +159,24 @@ def receive(db: Session, channel: Channel, payload: dict[str, Any]) -> RequestRo
             xml_fields = parsed
             break
 
-    encrypt_username = str(body.get("encrypt_username") or xml_fields.get("encrypt_username") or "").strip()
+    encrypt_username = str(body.get("encrypt_username") or body.get("encryptUsername") or xml_fields.get("encrypt_username") or "").strip()
     ticket = str(body.get("ticket") or xml_fields.get("ticket") or "").strip()
-    source_request_id = str(body.get("request_id") or "").strip()[:128]
+    source_request_id = str(body.get("request_id") or body.get("requestId") or "").strip()[:128]
     applicant = str(
-        body.get("from_user")
+        body.get("fromUser")
+        or body.get("from_user")
         or body.get("sender_id")
         or xml_fields.get("applicant")
         or body.get("chat_id")
         or ""
     ).strip()[:128]
     nickname = str(
-        body.get("nick_name")
+        body.get("fromNickName")
+        or body.get("nick_name")
+        or body.get("nickName")
         or body.get("nickname")
+        or body.get("memberDisplayName")
+        or body.get("memberNickName")
         or body.get("sender_name")
         or xml_fields.get("nickname")
         or ""
@@ -172,6 +188,8 @@ def receive(db: Session, channel: Channel, payload: dict[str, Any]) -> RequestRo
         return None
 
     raw_scene = body.get("scene") if body.get("scene") is not None else xml_fields.get("scene")
+    if raw_scene is None and body.get("sceneId") is not None:
+        raw_scene = body.get("sceneId")
     scene_int = _int_or_none(raw_scene)
     if scene_int is None or not (0 <= scene_int <= 255):
         scene_int = 0
@@ -257,7 +275,7 @@ def receive(db: Session, channel: Channel, payload: dict[str, Any]) -> RequestRo
 
 
 def active_channels(tenant_id: int):
-    """查询当前租户下未删除的微桥渠道。"""
+    """查询当前租户下未删除、支持好友申请收件箱的渠道（微桥 / 咕嘎助手）。"""
 
     return (
         select(Channel)
@@ -265,7 +283,7 @@ def active_channels(tenant_id: int):
         .where(
             Channel.tenant_id == tenant_id,
             Bot.tenant_id == tenant_id,
-            Channel.channel_type == "wechat_webridge",
+            Channel.channel_type.in_(("wechat_webridge", "wechat_gugatool")),
             Channel.deleted_at.is_(None),
             Bot.deleted_at.is_(None),
         )
@@ -302,8 +320,9 @@ def disabled_reason(
     enabled: bool,
     online: bool,
     supports_accept: bool,
+    channel_type: str = "wechat_webridge",
 ) -> str:
-    """计算微桥好友申请不可点击同意时的简短中文原因。"""
+    """计算好友申请不可点击同意时的简短中文原因（微桥 / 咕嘎助手）。"""
 
     if status == "unavailable":
         return "申请凭据不完整，无法远程同意"
@@ -311,12 +330,15 @@ def disabled_reason(
         return ""
     if not can_edit:
         return "当前为只读权限，无操作权限"
+    label = "咕嘎助手" if channel_type == "wechat_gugatool" else "微桥"
     if not enabled:
-        return "微桥账号已停用"
+        return f"{label}账号已停用"
     if not online:
+        if channel_type == "wechat_gugatool":
+            return f"{label}当前离线，请恢复连接后再试"
         return "微桥设备当前离线，请恢复连接后再试"
     if not supports_accept:
-        return "微桥版本暂不支持同意好友申请，请升级重连"
+        return f"{label}版本暂不支持同意好友申请，请升级重连"
     return ""
 
 
@@ -337,13 +359,14 @@ def accept(
         .with_for_update()
     )
     if channel is None:
-        raise FriendRequestActionError(404, "未找到对应的微桥渠道")
+        raise FriendRequestActionError(404, "未找到对应的账号渠道")
+    label = "咕嘎助手" if channel.channel_type == "wechat_gugatool" else "微桥"
     if not channel.is_enabled or channel.bot is None or not channel.bot.is_enabled:
-        raise FriendRequestActionError(400, "当前微桥账号已停用，无法执行操作")
+        raise FriendRequestActionError(400, f"当前{label}账号已停用，无法执行操作")
 
     owner = channel_owner_account_id(channel)
     if not owner:
-        raise FriendRequestActionError(400, "微桥设备尚未完成账号注册，请稍后重试")
+        raise FriendRequestActionError(400, f"{label}设备尚未完成账号注册，请稍后重试")
 
     row = db.scalar(
         select(RequestRow)
@@ -359,8 +382,12 @@ def accept(
         raise FriendRequestActionError(404, "当前账号下未找到该好友申请")
 
     if not channel_is_online(channel):
+        if channel.channel_type == "wechat_gugatool":
+            raise FriendRequestActionError(400, "咕嘎助手当前离线，请恢复连接后再操作")
         raise FriendRequestActionError(400, "微桥设备当前离线，请恢复连接后再操作")
     if CMD_ACCEPT_FRIEND not in channel_capabilities(channel):
+        if channel.channel_type == "wechat_gugatool":
+            raise FriendRequestActionError(400, "手机端未声明同意好友申请能力，请更新并重新连接咕嘎助手")
         raise FriendRequestActionError(400, "设备未声明同意好友申请能力，请更新并重新连接微桥")
     if row.status == "unavailable":
         raise FriendRequestActionError(409, "该好友申请凭据不可用，无法远程同意")
@@ -399,13 +426,21 @@ def accept(
         # 微信业务申请 ID 仅在存在时透传，与命令信封 request_id 严格分离。
         params["request_id"] = source_req_id
 
-    job = service.enqueue_command(
-        db,
-        channel,
-        command_name=CMD_ACCEPT_FRIEND,
-        args=params,
-        priority=105,
-    )
+    if channel.channel_type == "wechat_gugatool":
+        from app.services.guga_agent import service as guga_service
+
+        job = guga_service.enqueue_command(
+            db, channel, command_name=CMD_ACCEPT_FRIEND, params=params,
+            priority=105, purpose="friend_request",
+        )
+    else:
+        job = service.enqueue_command(
+            db,
+            channel,
+            command_name=CMD_ACCEPT_FRIEND,
+            args=params,
+            priority=105,
+        )
     job.max_attempts = 1
     job.related_type = RELATED_TYPE
     job.related_id = int(row.id)
@@ -497,7 +532,12 @@ def handle_command_result(
     if outer_ok and inner_ok:
         if row is not None:
             row.status = "confirmed"
-        service.enqueue_command(db, channel, command_name="friends_all", args={}, priority=20)
+        if channel.channel_type == "wechat_gugatool":
+            from app.services.guga_agent import service as guga_service
+
+            guga_service.enqueue_command(db, channel, command_name="get_friend_list", params={}, priority=20, purpose="friend_sync")
+        else:
+            service.enqueue_command(db, channel, command_name="friends_all", args={}, priority=20)
         complete_job(db, job, result={"webridge": sanitized_payload})
         wakeup.notify(int(channel.id), 1.0)
         logger.info(
