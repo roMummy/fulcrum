@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -242,6 +242,9 @@ def generate_reply(config: ModelConfig, chat: ChatInput, prefetched: str | None 
     if chat.media is not None:
         return _generate_visual_reply(chat)
     client = _build_client(config)
+    if config.provider_config:
+        history = config.provider_config.trim_history(chat.history, fixed_prompt=_chat_system_prompt(chat) + chat.text)
+        chat = replace(chat, history=history)
     base_prompt = _chat_user_prompt(chat)
     searched: list[str] = [prefetched] if prefetched else []
     for _ in range(MAX_SEARCH_ROUNDS + 1):

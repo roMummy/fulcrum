@@ -11,6 +11,10 @@ from app.services.wechat_webridge.dashboard import (
     build_webridge_device_panel,
     build_webridge_live_summary,
 )
+from app.services.wechat_webridge import (
+    friend_requests as webridge_friend_requests,
+    group_invitations as webridge_group_invitations,
+)
 from app.services.wechat_webridge.service import enqueue_command, reap_stale_commands
 from app.web.auth_common import require_tenant_csrf
 from app.web.shared.access import enforce_role, get_session
@@ -47,6 +51,12 @@ async def wechat_webridge_dashboard_page(request: Request, channel_id: int, tab:
             dashboard=build_account_dashboard(db, channel, tab=tab, keyword=keyword, page=page, conversation_id=conversation_id, sender=sender),
             device=build_webridge_device_panel(db, channel),
             live=build_webridge_live_summary(db, channel),
+            pending_group_invitations=webridge_group_invitations.pending_invitation_count(
+                db, channel.tenant_id, channel_id=int(channel.id)
+            ),
+            pending_friend_requests=webridge_friend_requests.pending_count(
+                db, channel.tenant_id, channel_id=int(channel.id)
+            ),
             notice=request.query_params.get("notice", ""),
         )
     finally:

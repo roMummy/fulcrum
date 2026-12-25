@@ -21,7 +21,12 @@ def _item(label: str, href: str, path: str, prefixes: tuple[str, ...]) -> dict[s
     return {"label": label, "href": href, "active": _is_active(path, prefixes)}
 
 
-def build_tenant_navigation(path: str) -> dict[str, object]:
+def build_tenant_navigation(
+    path: str,
+    *,
+    show_group_invitations: bool = False,
+    pending_group_invitations: int = 0,
+) -> dict[str, object]:
     """返回企业租户后台唯一允许展示的信息架构。"""
 
     normalized_path = str(path or "/").strip() or "/"
@@ -52,13 +57,23 @@ def build_tenant_navigation(path: str) -> dict[str, object]:
     ]
 
     # 企业微信客户端由账号接入步骤进入，不再作为与账号清单并列的技术模块展示。
-    section_nav_items: list[dict[str, str | bool]] = []
+    section_nav_items: list[dict[str, str | bool | int]] = []
     if _is_active(normalized_path, ("/chatrooms",)):
         section_nav_items = [
             {"label": "群列表", "href": "/chatrooms", "active": normalized_path == "/chatrooms"},
+        ]
+        if show_group_invitations or _is_active(normalized_path, ("/chatrooms/invitations",)):
+            badge = int(pending_group_invitations) if pending_group_invitations and int(pending_group_invitations) > 0 else 0
+            section_nav_items.append({
+                "label": "入群邀请",
+                "href": "/chatrooms/invitations",
+                "active": _is_active(normalized_path, ("/chatrooms/invitations",)),
+                "badge": badge,
+            })
+        section_nav_items.extend([
             _item("跨群聊天", "/chatrooms/relays", normalized_path, ("/chatrooms/relays",)),
             _item("群插件批量管理", "/chatrooms/plugin-scopes", normalized_path, ("/chatrooms/plugin-scopes",)),
-        ]
+        ])
     elif _is_active(normalized_path, ("/account",)):
         section_nav_items = [
             _item(

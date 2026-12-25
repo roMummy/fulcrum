@@ -127,13 +127,19 @@ def dispatch_group_features(
             config=config, normalized_event=normalized_event,
         )
         try:
-            replies = handler(ctx, args)
+            raw_replies = handler(ctx, args)
         except Exception:
             logger.exception("群功能执行失败", extra={"feature": feature.key, "chatroom_id": chatroom.id})
             continue
         # 处理函数返回 None 表示这条消息与本能力无关(如普通文本不是成员变更),不计入执行也不记日志。
-        if replies is None:
+        if raw_replies is None:
             continue
+        if hasattr(raw_replies, "replies") and hasattr(raw_replies, "ok"):
+            replies = list(raw_replies.replies)
+            is_error = not bool(raw_replies.ok)
+        else:
+            replies = raw_replies
+            is_error = any(isinstance(item, Mapping) and bool(item.get("is_error")) for item in replies)
         executed.append(feature.key)
         if replies:
             send_replies(
@@ -141,6 +147,7 @@ def dispatch_group_features(
                 feature_key=feature.key,
                 normalized_event=normalized_event,
                 by_command=bool(feature.commands),
+                is_error_reply=is_error,
             )
         logger.info(
             "群功能已执行",
@@ -158,6 +165,7 @@ def send_replies(
     feature_key: str,
     normalized_event: Mapping[str, Any],
     by_command: bool,
+    is_error_reply: bool = False,
 ) -> None:
     """把回复(标准 replies 结构)转成出站任务入队。
 
@@ -206,7 +214,16 @@ def send_replies(
         chat_type="group",
         message_type=message_type,
     )
-    _dispatch_auto_outbound_messages(db, static_context, context, {"outbound_messages": payloads})
+    effective_is_error = bool(is_error_reply) or any(
+        isinstance(item, Mapping) and bool(item.get("is_error")) for item in replies
+    )
+    _dispatch_auto_outbound_messages(
+        db,
+        static_context,
+        context,
+        {"outbound_messages": payloads},
+        is_error_reply=effective_is_error,
+    )
 
 
 def consumed_command(executed: list[str]) -> bool:

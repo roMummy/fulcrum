@@ -165,6 +165,14 @@ def reap_stale_commands(db: Session, channel: Channel) -> int:
 
             if not settle_timeout(db, channel, job):
                 continue
+        if job.related_type == "webridge_group_invitation":
+            from app.services.wechat_webridge.group_invitations import handle_command_timeout
+
+            handle_command_timeout(db, channel, job)
+        if job.related_type == "webridge_friend_request":
+            from app.services.wechat_webridge.friend_requests import handle_command_timeout as handle_friend_request_timeout
+
+            handle_friend_request_timeout(db, channel, job)
         settle_outbound_message(db, job, ok=False, error="webridge_command_timeout")
         fail_job_terminal(db, job, error_message="webridge_command_timeout", result={"timeout_seconds": COMMAND_RUNNING_TIMEOUT_SECONDS})
         reaped += 1
@@ -879,7 +887,7 @@ def claim_commands(db: Session, channel: Channel, payload: dict[str, Any], limit
             settle_outbound_message(db, job, ok=False, error="消息已超过 2 分钟，无法撤回")
             fail_job_terminal(db, job, error_message="消息已超过 2 分钟，无法撤回", result={})
             continue
-        if (job.related_type in {"webridge_friend_check", "webridge_friend_action", "group_moderation"}
+        if (job.related_type in {"webridge_friend_check", "webridge_friend_action", "group_moderation", "webridge_group_invitation", "webridge_friend_request"}
                 or data.get("plugin_code") == "douyin_parser"):
             # 原子领取防止并发 poll 重复执行好友操作、视频或超限卡片。
             claimed = db.execute(update(TaskJob).where(
@@ -919,6 +927,10 @@ def claim_commands(db: Session, channel: Channel, payload: dict[str, Any], limit
                 command["command_name"] = command["type"]
                 command["args"] = command["params"]
                 commands.append(command)
+                if job.related_type == "webridge_friend_request":
+                    from app.services.wechat_webridge.friend_requests import scrub_job_credentials
+
+                    scrub_job_credentials(job)
         else:
             outbound = as_object(data.get("payload"))
             message_type = text(outbound.get("message_type") or "text")
@@ -930,14 +942,22 @@ def claim_commands(db: Session, channel: Channel, payload: dict[str, Any], limit
                     job.error_message = "webridge_text_message_requires_content_and_receiver"
                     job.finished_at = current
                     continue
+                params: dict[str, Any] = {"receiver": receiver, "content": content}
+                # 透传非 @所有人 的原生 @ 列表与引用 ID，避免 {{mention:wxid}} 缺少接收方名单。
+                quote_message_id = text(outbound.get("quote_message_id"))
+                if quote_message_id:
+                    params["quote_message_id"] = quote_message_id
+                mention_user_list = [text(item) for item in outbound.get("mention_user_list") or [] if text(item)]
+                if mention_user_list and "notify@all" not in mention_user_list:
+                    params["mention_user_list"] = mention_user_list
                 # 插件自动回复走这条分支：同样必须带 command_name/args，手机插件只认这两个字段，
                 # 缺失会返回 command_name is required 而导致回复发不出去。
                 commands.append({
                     "request_id": f"job_{int(job.id)}",
                     "type": "send_message",
-                    "params": {"receiver": receiver, "content": content},
+                    "params": params,
                     "command_name": "send_message",
-                    "args": {"receiver": receiver, "content": content},
+                    "args": dict(params),
                 })
             elif message_type == "link":
                 # 定时插件或主动推送通过统一出站队列下发标准 link 卡片时，转换为微桥原生 send_link_card 命令。
@@ -1135,6 +1155,14 @@ def accept_command_result(db: Session, channel: Channel, payload: dict[str, Any]
             from app.services.group_moderation.actions import accept_result
 
             return accept_result(db, channel, job, payload)
+        if job.related_type == "webridge_group_invitation":
+            from app.services.wechat_webridge.group_invitations import handle_command_result
+
+            return handle_command_result(db, channel, job, payload)
+        if job.related_type == "webridge_friend_request":
+            from app.services.wechat_webridge.friend_requests import handle_command_result as handle_friend_request_result
+
+            return handle_friend_request_result(db, channel, job, payload)
         if job.status in {"completed", "failed"}:
             _persist_friend_operation(db, channel, job)
             return {"ok": True, "deduplicated": True, "job_id": int(job.id), "status": job.status}

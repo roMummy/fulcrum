@@ -30,6 +30,7 @@ class ImageConfig:
     api_base: str
     model: str
     api_key: str = field(repr=False)
+    provider_config: ai_providers.ModelConfig | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,9 @@ def snapshot_setting(setting: TenantAiSetting) -> ImageConfig | None:
     if not setting.image_enabled:
         return None
     config = ai_providers.snapshot(setting.image_provider, setting.tenant_id, setting.image_model)
-    return ImageConfig(config.api_base, config.model, config.api_key) if config else None
+    return ImageConfig(config.api_base, config.model, config.api_key, config) if config and config.connection.protocol in {
+        "chat_completions", "responses",
+    } else None
 
 
 def parse_request(text: str, *, quoted: bool = False) -> ImageRequest | None:
@@ -94,7 +97,10 @@ def generate(config: ImageConfig, prompt: str, *, reference: bytes | None = None
     if not prompt.strip() or len(prompt) > MAX_PROMPT_LENGTH:
         raise DrawingError("请提供 1 到 4000 字的图片描述或修改要求")
     fields = {"model": config.model, "prompt": prompt, "n": 1, "size": "1024x1024", "quality": "medium", "output_format": "png"}
-    headers = {"Authorization": f"Bearer {config.api_key}", "Accept": "application/json"}
+    connection = config.provider_config.connection if config.provider_config else ai_providers.ConnectionOptions()
+    headers = {"Accept": "application/json", **connection.headers}
+    if config.api_key and connection.auth_mode != "none":
+        headers["Authorization"] = f"Bearer {config.api_key}"
     options = dict(headers=headers, connect_timeout_seconds=TIMEOUT_SECONDS, total_timeout_seconds=TIMEOUT_SECONDS,
                    max_response_bytes=24 * 1024 * 1024, max_redirects=0)
     path = "/images/generations"
@@ -113,7 +119,8 @@ def generate(config: ImageConfig, prompt: str, *, reference: bytes | None = None
         headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
         options["body"] = bytes(body)
     try:
-        response = PluginHttpClient().request("POST", config.api_base + path, **options)
+        response = connection.http_client().request("POST", config.api_base + path, **options,
+            redact_headers=tuple(connection.headers))
         if not 200 <= response.status_code < 300:
             raise DrawingError("绘图服务返回错误，请检查模型配置或内容要求；未自动重试")
         payload = response.json()

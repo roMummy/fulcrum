@@ -114,18 +114,27 @@ def test_model_refresh_is_bounded_non_generating_and_no_redirects(monkeypatch):
         return PluginHttpResponse(200, {}, b'{"data":[{"id":"b"},{"id":"a"},{"id":"a"}]}', url)
 
     monkeypatch.setattr(ai_providers.PluginHttpClient, "request", request)
-    assert ai_providers.fetch_models(ai_providers.ModelConfig("https://models.example/v1", "catalog", "key")) == ["a", "b"]
+    assert sorted(ai_providers.fetch_models(ai_providers.ModelConfig("https://models.example/v1", "catalog", "key"))) == ["a", "b"]
     method, url, options = calls[0]
     assert method == "GET" and url.endswith("/models")
     assert options["max_redirects"] == 0 and options["max_response_bytes"] == 2 * 1024 * 1024
 
 
-@pytest.mark.parametrize("body", [{"data": []}, {"data": [None]}, {"data": [{"id": "has space"}]}, {"error": "secret upstream"}])
+@pytest.mark.parametrize("body", [{"data": [None]}, {"data": [{"id": "has space"}]}, {"error": "secret upstream"}])
 def test_invalid_model_catalog_is_safe_and_does_not_overwrite_manual_models(monkeypatch, body):
     monkeypatch.setattr(ai_providers.PluginHttpClient, "request", lambda *args, **kwargs: PluginHttpResponse(200, {}, json.dumps(body).encode(), "https://models.example"))
     with pytest.raises(ValueError, match="手动填写") as caught:
         ai_providers.fetch_models(ai_providers.ModelConfig("https://models.example/v1", "catalog", "key"))
     assert "secret upstream" not in str(caught.value)
+
+
+def test_empty_catalog_is_valid_and_mixed_entries_keep_valid_ids(monkeypatch):
+    payloads = iter([{"data": []}, {"data": [{"id": "has space"}, {"id": "valid"}, None]}])
+    monkeypatch.setattr(ai_providers.PluginHttpClient, "request", lambda *args, **kwargs:
+        PluginHttpResponse(200, {}, json.dumps(next(payloads)).encode(), "https://models.example"))
+    config = ai_providers.ModelConfig("https://models.example/v1", "catalog", "key")
+    assert ai_providers.fetch_models(config) == {}
+    assert ai_providers.fetch_models(config) == {"valid": {}}
 
 
 def test_refresh_cannot_overwrite_connection_revision_and_keeps_manual_models():

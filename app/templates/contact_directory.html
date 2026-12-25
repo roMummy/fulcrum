@@ -6,8 +6,8 @@
 {% block hero_actions %}
 <div class="chip-row">
   {% include '_directory_sync.html' %}
-  {% for c in channels if c.channel_type == 'wechat_ipad' and (not directory.channel_id or directory.channel_id == c.id) %}
-  {% if loop.first %}<a class="btn btn-secondary" href="/contacts/requests?channel_id={{ directory.channel_id or 0 }}&amp;return_to={{ current_list_url|urlencode }}">好友申请</a>{% endif %}
+  {% for c in channels if c.channel_type in ('wechat_ipad', 'wechat_webridge') and (not directory.channel_id or directory.channel_id == c.id) %}
+  {% if loop.first %}<a class="btn btn-secondary" href="/contacts/requests?channel_id={{ directory.channel_id or 0 }}&amp;return_to={{ current_list_url|urlencode }}"><span>好友申请</span>{% if pending_friend_requests|default(0) > 0 %}<span class="btn-count-badge" aria-label="待处理 {{ pending_friend_requests }} 条">{{ pending_friend_requests }}</span>{% endif %}</a>{% endif %}
   {% endfor %}
   {# 只读角色也能查看已保存记录；真正发起检测仍由接口校验运营权限。 #}
   <a class="btn btn-secondary" href="/contacts/check?channel_id={{ directory.channel_id or 0 }}&return_to={{ current_list_url|urlencode }}">好友检测</a>

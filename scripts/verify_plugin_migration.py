@@ -29,6 +29,7 @@ PRIVATE_PLUGIN_CODES = {item.strip() for item in os.environ.get("FULCRUM_PRIVATE
 TARGET_PLUGIN_CODES = {
     "ai_auto_response",
     "annual_report",
+    "chat_personality_book",
     "codex_quota_allocator",
     "codex_reset",
     "daily_news",

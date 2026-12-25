@@ -1,0 +1,44 @@
+<dialog class="app-modal" id="provider-model-settings" aria-labelledby="provider-model-settings-title">
+  <div class="app-modal-card">
+    <div class="app-modal-head"><h2 id="provider-model-settings-title">模型设置</h2><button class="btn btn-secondary app-modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+    <form method="post" action="{{ '/tenant/ai-providers/' ~ provider.id ~ '/model-options' if provider else '' }}" class="form-grid" data-model-options-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="hidden" name="revision" value="{{ provider.revision }}" />
+      <label class="full-row"><span>模型 ID</span><input name="model" readonly /></label>
+      <h3 class="full-row">基本</h3>
+      <label><span>显示名称</span><input name="label" maxlength="100" /></label><label><span>系列</span><input name="series" maxlength="100" /></label>
+      <h3 class="full-row">能力与限制</h3>
+      <label><span>上下文窗口</span><input name="context" type="number" min="1" max="10000000" /></label>
+      <label><span>最大输出</span><input name="max_output" type="number" min="1" max="1000000" /></label>
+      <label class="checkbox-field"><input name="vision" type="checkbox" /><span>支持图片输入</span></label>
+      <label class="checkbox-field"><input name="supports_reasoning" type="checkbox" /><span>支持推理</span></label>
+      <label><span>推理档</span><select name="reasoning"><option value="">跟随模型</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+      <h3 class="full-row">单价</h3>
+      <label><span>输入价格 / 百万 Token</span><input name="price_input" inputmode="decimal" placeholder="留空代表未知" maxlength="18" /></label>
+      <label><span>输出价格 / 百万 Token</span><input name="price_output" inputmode="decimal" placeholder="留空代表未知" maxlength="18" /></label>
+      <h3 class="full-row">压缩</h3>
+      <label><span>压缩方式</span><select name="compact_mode"><option value="global">跟随全局</option><option value="reserve">留出预留量</option><option value="percent">窗口百分比</option><option value="fixed">固定 Token 数</option></select></label>
+      <label><span>阈值</span><input name="compact_value" type="number" min="1" max="10000000" /></label>
+      <details class="full-row ai-provider-advanced">
+        <summary>高级</summary>
+        <fieldset class="ai-provider-headers">
+          <legend>模型请求头</legend>
+          <div data-model-header-rows></div>
+          <button type="button" class="btn btn-ghost btn-small" data-model-header-add>添加请求头</button>
+          <template data-model-header-template>
+            <div class="ai-provider-header-row">
+              <input aria-label="请求头名称" placeholder="X-Tenant" maxlength="128" autocomplete="off" spellcheck="false" />
+              <input aria-label="请求头值" type="password" placeholder="值或 env:变量名" maxlength="12000" autocomplete="new-password" />
+              <button type="button" class="btn btn-ghost btn-small" aria-label="移除请求头">移除</button>
+            </div>
+          </template>
+        </fieldset>
+      </details>
+      <p class="full-row ai-provider-result" data-state="error" role="alert" data-model-options-error></p>
+      <div class="full-row form-actions-inline">
+        <button class="btn" type="submit" name="operation" value="save">保存</button>
+        <button class="btn btn-secondary" type="submit" name="operation" value="restore" formnovalidate>恢复默认值</button>
+        <button class="btn btn-ghost" type="button" data-modal-close>取消</button>
+      </div>
+    </form>
+  </div>
+</dialog>

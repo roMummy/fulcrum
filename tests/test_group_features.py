@@ -170,9 +170,11 @@ def test_inactive_rank_command_replies_and_blocks_ai(env, sent):
     sent.clear()
     dispatch_group_features(env.db, env.channel, _text_event("/潜水排行 30 1"), conversation_id=env.conversation.id)
     assert "前 1 名" in sent[0]["replies"][0]["content"]
+    assert sent[0]["is_error_reply"] is False
     sent.clear()
     dispatch_group_features(env.db, env.channel, _text_event("潜水排行 abc"), conversation_id=env.conversation.id)
     assert "命令格式" in sent[0]["replies"][0]["content"]
+    assert sent[0]["is_error_reply"] is True
     sent.clear()
     assert dispatch_group_features(env.db, env.channel, _text_event("今天潜水排行怎么样"), conversation_id=env.conversation.id) == []
 

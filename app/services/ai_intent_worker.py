@@ -264,7 +264,14 @@ def _deliver(db: Session, payload: dict[str, Any], intent: ai_dispatch.AiIntent,
     if intent.status == "asked":
         send_ai_reply(db, channel, event, intent.question, conversation_id=conversation_id)
     elif intent.status in {"chatted", "error"} and chat_reply:
-        send_ai_reply(db, channel, event, chat_reply, conversation_id=conversation_id)
+        send_ai_reply(
+            db,
+            channel,
+            event,
+            chat_reply,
+            conversation_id=conversation_id,
+            is_error=(intent.status == "error"),
+        )
     elif intent.status == "routed" and intent.command_text:
         _execute_routed(db, channel, payload, event, intent.command_text)
     db.commit()

@@ -41,7 +41,7 @@ def handle(ctx: FeatureContext, args: str) -> list[dict[str, Any]]:
 
     parameters = parse_parameters(args, default_days=int(ctx.config["default_days"]), default_limit=int(ctx.config["default_limit"]))
     if parameters is None:
-        return [text_reply(f"命令格式：潜水排行 [1-{MAX_DAYS}天] [1-{MAX_LIMIT}名]")]
+        return [{**text_reply(f"命令格式：潜水排行 [1-{MAX_DAYS}天] [1-{MAX_LIMIT}名]"), "is_error": True}]
     days, limit = parameters
 
     current = now_shanghai()

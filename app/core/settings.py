@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     billing_payment_proof_max_bytes: int = 5 * 1024 * 1024
     # 第三方支付回调用独立签名密钥；为空时不开放自动履约入口，继续使用人工审核。
     payment_webhook_secret: str = ""
+    # 全局异常回复自动撤回：默认对可撤回渠道的异常提示在 20~30 秒内自动撤回，减少群内报错刷屏。
+    error_reply_auto_revoke_enabled: bool = True
+    error_reply_auto_revoke_min_seconds: int = 20
+    error_reply_auto_revoke_max_seconds: int = 30
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

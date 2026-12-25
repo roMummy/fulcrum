@@ -1,5 +1,6 @@
-"""模型选择器的键盘选择、手填保存和供应商页面窄屏布局。"""
+"""模型选择器的键盘选择、手填保存和供应商目录的浏览交互。"""
 
+import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -10,7 +11,9 @@ from sqlalchemy import select
 expect = pytest.importorskip("playwright.sync_api").expect
 
 from app.models.entities import AiProvider, Chatroom, TenantAiSetting
+from app.services import ai_providers
 from app.services.group_features.ai_chat import get_override
+from app.services.plugin_runtime.http_client import PluginHttpResponse
 from test_ai_vision_settings import vision_page, _form  # noqa: F401
 from test_provider_node_pages import _login, provider_page_context  # noqa: F401
 from test_select_layout import browser  # noqa: F401
@@ -27,7 +30,7 @@ def _serve(route, client):
             return
     response = client.request(route.request.method, url.path + ("?" + url.query if url.query else ""),
         content=route.request.post_data,
-        headers={name: value for name, value in route.request.headers.items() if name in {"content-type", "x-requested-with", "x-csrf-token"}},
+        headers={name: value for name, value in route.request.headers.items() if name in {"accept", "content-type", "x-requested-with", "x-csrf-token"}},
         follow_redirects=True)
     route.fulfill(status=response.status_code, body=response.content,
         headers={name: value for name, value in response.headers.items() if name in {"content-type", "location"}})
@@ -69,13 +72,206 @@ def test_picker_keyboard_manual_alias_save_and_responsive_pages(vision_page, bro
         with ids["factory"]() as db:
             setting = db.scalar(select(TenantAiSetting))
             assert setting.provider_id == ids["vision"] and setting.model == "unlisted-alias"
-        for path in ("/tenant/ai", "/tenant/ai-providers", f"/tenant/ai-providers/{ids['vision']}"):
+            provider = db.get(AiProvider, ids["vision"])
+            provider.models_json = json.dumps([f"catalog-{index:02d}" for index in range(18)] + ["model-" + "x" * 94])
+            db.commit()
+
+        page.goto("http://fulcrum.test/tenant/ai-providers")
+        rail = page.locator(".ai-provider-rail")
+        vision_link = rail.get_by_role("link", name="A long provider", exact=False)
+        vision_link.press("Enter")
+        expect(vision_link).to_have_attribute("aria-current", "true")
+        catalog = page.locator("[data-provider-catalog]")
+        search = catalog.get_by_role("searchbox", name="搜索模型")
+        search.fill("CATALOG-17")
+        expect(catalog.locator("li[data-check-key]:visible .ai-provider-model-copy")).to_have_text("catalog-17 接口", use_inner_text=True)
+        expect(catalog.locator("[data-provider-model-count]")).to_have_text("匹配 1 / 23")
+        search.fill("absent-model")
+        expect(catalog.get_by_text("未找到匹配的模型。")).to_be_visible()
+        search.fill("")
+        expect(catalog.locator("li[data-check-key]:visible")).to_have_count(23)
+        expect(catalog.locator("[data-provider-model-count]")).to_have_text("23 个模型")
+        delete = page.get_by_role("button", name="删除服务商 A long provider", exact=False).filter(visible=True)
+        delete.click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(delete).to_be_focused()
+
+        selected_path = f"/tenant/ai-providers?provider_id={ids['vision']}"
+        for path in ("/tenant/ai", selected_path, f"/tenant/ai-providers/{ids['vision']}"):
             page.goto("http://fulcrum.test" + path)
-            if path == "/tenant/ai-providers":
-                page.locator("details.ai-provider-models summary").click()
             for width, height in ((1440, 900), (1024, 768), (390, 844)):
                 page.set_viewport_size({"width": width, "height": height})
                 assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"), (path, width)
+
+        page.goto("http://fulcrum.test" + selected_path)
+        expect(rail).to_be_hidden()
+        provider_picker = page.locator(".ai-provider-picker")
+        provider_picker.get_by_label("供应商").select_option(label="chat")
+        expect(page.locator("#ai-provider-title")).to_have_text("chat")
+        expect(page.get_by_text("暂无模型。", exact=False)).to_be_visible()
+        heading = page.locator(".ai-provider-heading")
+        assert heading.locator("h2").bounding_box()["x"] > heading.locator(".ai-provider-symbol").bounding_box()["x"]
+        assert not errors
+    finally:
+        context.close()
+
+
+def test_provider_preset_tests_and_manual_model_editor(provider_page_context, browser, monkeypatch):
+    client, _ids = provider_page_context
+    _login(client, "admin")
+    model_requests = []
+
+    def request(_http, method, url, **kwargs):
+        if method == "POST":
+            model_requests.append(kwargs["headers"])
+        status, payload = (200, {"data": [{"id": "remote-model", "type": "chat", "context_length": 32000}]}) if method == "GET" else (
+            200, {"choices": [{"message": {"content": "ok"}}], "usage": {"total_tokens": 5}},
+        )
+        return PluginHttpResponse(status, {}, json.dumps(payload).encode(), url)
+
+    monkeypatch.setattr(ai_providers.PluginHttpClient, "request", request)
+    context = browser.new_context(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
+    context.route("http://fulcrum.test/**", lambda route: _serve(route, client))
+    page = context.new_page()
+    page.set_default_timeout(8000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        page.goto("http://fulcrum.test/tenant/ai-providers")
+        page.get_by_role("link", name="添加服务商").click()
+        chooser = page.get_by_role("dialog", name="添加服务商")
+        chooser.get_by_role("searchbox").fill("deepseek")
+        chooser.get_by_role("button", name="DeepSeek", exact=False).click()
+        expect(page.locator('[data-inline-connection] input[name="api_base"]')).to_have_value("https://api.deepseek.com")
+        key = page.locator('[data-inline-connection] input[name="api_key"]')
+        expect(key).to_be_focused()
+        key.fill("fixture-secret")
+        key.press("Enter")
+        expect(page.locator("#ai-provider-title")).to_have_text("DeepSeek")
+        expect(page.locator("[data-catalog-source]")).to_contain_text("服务商的列表")
+        assert "fixture-secret" not in page.content()
+
+        page.get_by_role("button", name="测试目录连接").click()
+        expect(page.locator("#provider-connection-result")).to_contain_text("返回 1 个有效模型")
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            page.get_by_role("button", name="同步目录", exact=False).click()
+        expect(page.locator("#ai-provider-model-list")).to_contain_text("remote-model")
+
+        add = page.get_by_role("button", name="手动添加")
+        add.press("Enter")
+        dialog = page.get_by_role("dialog", name="添加手动模型")
+        entry = dialog.get_by_label("模型 ID（每行一个，可批量添加）")
+        expect(entry).to_be_focused()
+        entry.fill("manual-1\nmanual-2")
+        dialog.get_by_role("button", name="添加", exact=True).click()
+        page.locator("[data-provider-filter]").select_option("manual", force=True)
+        expect(page.locator("[data-provider-model-count]")).to_have_text("匹配 2 / 3")
+        page.get_by_role("button", name="编辑 manual-1", exact=True).click()
+        editor = page.get_by_role("dialog", name="编辑手动模型")
+        editor.get_by_label("模型 ID", exact=True).fill("bad id")
+        editor.get_by_role("button", name="保存", exact=True).click()
+        expect(editor.get_by_role("alert")).to_contain_text("不能包含空白")
+        expect(editor.get_by_label("模型 ID", exact=True)).to_have_value("bad id")
+        editor.get_by_label("模型 ID", exact=True).fill("renamed-model")
+        editor.get_by_role("button", name="保存", exact=True).click()
+        expect(page.get_by_role("button", name="编辑 renamed-model", exact=True)).to_be_visible()
+        page.get_by_role("button", name="设置 renamed-model", exact=True).click()
+        settings = page.get_by_role("dialog", name="模型设置")
+        settings.get_by_label("上下文窗口").fill("16000")
+        settings.get_by_text("高级", exact=True).click()
+        for name, value in (("X-Keep", "secret-keep"), ("X-Update", "secret-before"), ("X-Remove", "secret-remove")):
+            settings.get_by_role("button", name="添加请求头").click()
+            settings.get_by_label("请求头名称").last.fill(name)
+            settings.get_by_label("请求头值").last.fill(value)
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            settings.get_by_role("button", name="保存", exact=True).click()
+
+        page.get_by_role("button", name="设置 renamed-model", exact=True).click()
+        settings.get_by_text("高级", exact=True).click()
+        expect(settings.get_by_label("x-keep 请求头值")).to_have_value("")
+        assert "secret-keep" not in page.content()
+        settings.get_by_label("x-update 请求头值").fill("secret-after")
+        settings.get_by_role("button", name="移除请求头 x-remove").click()
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            settings.get_by_role("button", name="保存", exact=True).click()
+        page.get_by_role("switch", name="启用 renamed-model", exact=True).click()
+        page.get_by_role("button", name="测试 renamed-model", exact=True).click()
+        expect(page.get_by_text("模型已返回文本", exact=False)).to_contain_text("5 tokens")
+        headers = {name.lower(): value for name, value in model_requests[-1].items()}
+        assert headers["x-keep"] == "secret-keep"
+        assert headers["x-update"] == "secret-after"
+        assert "x-remove" not in headers
+
+        page.get_by_role("button", name="移除 renamed-model", exact=True).click()
+        page.get_by_role("dialog").get_by_role("button", name="移除", exact=True).click()
+        expect(page.locator("#ai-provider-model-list")).not_to_contain_text("renamed-model")
+        expect(page.locator("#ai-provider-model-list")).to_contain_text("remote-model")
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+        assert not errors
+    finally:
+        context.close()
+
+
+def test_protocol_adoption_and_batch_cancel(provider_page_context, browser):
+    client, ids = provider_page_context
+    token = _login(client, "admin")
+    response = client.post("/tenant/ai-providers/save", data={"csrf_token": token, "name": "Probe fixture",
+        "api_base": "https://probe.example/v1", "api_key": "fixture", "enabled": "on",
+        "manual_models": "\n".join(f"probe-{index:02}" for index in range(24))})
+    assert response.status_code == 303
+    with ids["factory"]() as db:
+        provider_id = db.scalar(select(AiProvider.id))
+
+    context = browser.new_context(viewport={"width": 1024, "height": 768}, reduced_motion="reduce")
+    context.route("http://fulcrum.test/**", lambda route: _serve(route, client))
+    # Track what the browser dispatched before cancellation, without making any provider calls.
+    context.add_init_script("""
+      window.probes = [];
+      const forward = window.fetch.bind(window);
+      window.fetch = (url, init) => {
+        if (!String(url).endsWith('/check')) return forward(url, init);
+        const kind = init.body.get('kind');
+        const protocol = init.body.get('protocol');
+        window.probes.push([kind, protocol, init.body.get('model')]);
+        if (kind === 'protocol') {
+          const ok = protocol === 'anthropic_messages';
+          return Promise.resolve(new Response(JSON.stringify({
+            ok, message: ok ? '模型已返回文本 · 12 ms' : 'HTTP 404 · 接口或模型不存在',
+            path: ok ? '/messages' : '/test', attempted: true, snippet: ok ? '' : 'Fixture rejection',
+          }), {status: ok ? 200 : 400, headers: {'content-type': 'application/json'}}));
+        }
+        return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), {once: true}));
+      };
+    """)
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        page.goto(f"http://fulcrum.test/tenant/ai-providers?provider_id={provider_id}")
+        page.get_by_role("button", name="检测协议", exact=True).click()
+        expect(page.locator("[data-protocol-status]")).to_contain_text("1 种协议可用")
+        assert page.evaluate("window.probes.length") == 4
+        page.get_by_role("button", name="用这个", exact=True).click()
+        expect(page.locator('[data-protocol-result="anthropic_messages"] [data-protocol-current]')).to_be_visible()
+        expect(page.get_by_role("combobox", name="接口格式", exact=True)).to_have_value("anthropic_messages")
+
+        batch = page.get_by_role("button", name="检测全部", exact=True)
+        batch.click()
+        confirm = page.get_by_role("dialog")
+        expect(confirm).to_contain_text("24 个模型")
+        page.keyboard.press("Escape")
+        expect(batch).to_be_focused()
+        assert page.evaluate("window.probes.length") == 4
+        batch.click()
+        confirm.get_by_role("button", name="开始检测").click()
+        expect(page.locator('button[aria-busy=true]').filter(has_text="取消检测")).to_have_count(5)
+        page.locator("[data-provider-batch]").click()
+        expect(page.locator("[data-provider-batch-status]")).to_contain_text("已取消")
+        expect(page.locator('[data-state="unknown"]')).to_have_count(4)
+        assert page.evaluate("window.probes.filter(record => record[0] === 'chat').length") == 4
         assert not errors
     finally:
         context.close()

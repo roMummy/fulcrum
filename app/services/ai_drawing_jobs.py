@@ -167,7 +167,8 @@ def execute(job_id: int, payload: dict, drawing: DrawingInput, *, session_factor
             receipts = send_ai_reply(db, channel, payload["normalized_event"], error,
                                     conversation_id=conversation.id, replies=replies,
                                     media_origin="ai_edited" if drawing.request.mode == "edit" else "ai_generated",
-                                    source_message_id=current.id)
+                                    source_message_id=current.id,
+                                    is_error=bool(error))
             if not receipts or not all(item.get("ok") for item in receipts):
                 raise ValueError("image_delivery_failed")
             complete_job(db, job, result={"status": status, "attempt_id": attempt_id, "queued": True})

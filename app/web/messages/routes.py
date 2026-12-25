@@ -36,6 +36,8 @@ from app.services.outbound_files import (
     store_outbound_upload,
 )
 from app.web.messages import inbox
+from app.services.saas_auth import has_tenant_role
+from app.services.wechat_webridge import group_invitations as webridge_group_invitations
 from app.web.auth_common import require_tenant_csrf
 from app.services.wechat_ipad.files import delivery_name
 from app.services.wechat_ipad import stickers
@@ -236,7 +238,7 @@ async def message_attachment_media(request: Request, attachment_id: int):
 MESSAGE_PAGE_SIZE = 30
 
 
-def load_conversation_messages(db: Session, conversation_id: int, *, before_id: int = 0, after_id: int = 0, limit: int = MESSAGE_PAGE_SIZE, message_ids: list[int] | None = None) -> dict[str, object]:
+def load_conversation_messages(db: Session, conversation_id: int, *, before_id: int = 0, after_id: int = 0, limit: int = MESSAGE_PAGE_SIZE, message_ids: list[int] | None = None, can_edit: bool = False) -> dict[str, object]:
     """读取会话里的一段消息,按时间从早到晚返回,并附带显示所需的身份和附件。
 
     - 不带参数:最新的 limit 条(首屏);
@@ -260,6 +262,11 @@ def load_conversation_messages(db: Session, conversation_id: int, *, before_id: 
     # 每条消息解析成展示结构(文字/引用/卡片/媒体占位…),媒体类再补上附件状态(已下载/未下载)
     conversation = db.get(Conversation, conversation_id)
     channel = db.get(Channel, conversation.channel_id) if conversation and conversation.channel_id else None
+    invitations_by_msg_id = (
+        webridge_group_invitations.lookup_for_messages(db, channel, rows, can_edit=can_edit)
+        if conversation and conversation.chat_type == "direct" and channel and channel.channel_type == "wechat_webridge" and rows
+        else {}
+    )
     views = {}
     for item in rows:
         raw = message_actions.object_json(item.raw_request_json)
@@ -281,8 +288,44 @@ def load_conversation_messages(db: Session, conversation_id: int, *, before_id: 
         view.update(message_actions.revoke_info(item, channel))
         if item.status == "revoked":
             view.update(kind="system", text="你撤回了一条消息")
+        else:
+            linked_inv = invitations_by_msg_id.get(int(item.id))
+            if linked_inv is not None:
+                # 微桥私聊入群邀请升级为专属卡片并剥离原始含 ticket URL。
+                view["kind"] = "group_invitation"
+                view.pop("url", None)
+                view["invitation"] = linked_inv
+            else:
+                candidate_url = str(view.get("url") or "") or webridge_group_invitations._xml_tag_text(item.content or "", "url")
+                if webridge_group_invitations.is_group_invitation_url(candidate_url):
+                    view["kind"] = "group_invitation"
+                    view.pop("url", None)
+                    view["invitation"] = webridge_group_invitations.build_untracked_invitation_card(view, channel)
         # 客户端只替换状态改变的行，避免轮询打断正在播放的音视频。
-        view["version"] = ":".join(str(value or "") for value in (item.updated_at, item.status, item.external_status, item.external_message_id, view["revoke_state"], identities.get(int(item.id), {}).get("is_own")))
+        version_parts = [
+            item.updated_at,
+            item.status,
+            item.external_status,
+            item.external_message_id,
+            view["revoke_state"],
+            identities.get(int(item.id), {}).get("is_own"),
+        ]
+        if view.get("kind") == "group_invitation" and isinstance(view.get("invitation"), dict):
+            inv = view["invitation"]
+            version_parts.extend((
+                inv.get("id"),
+                inv.get("status"),
+                inv.get("room_name"),
+                inv.get("member_count"),
+                inv.get("error_code"),
+                inv.get("error_message"),
+                inv.get("can_accept"),
+                inv.get("can_query"),
+                inv.get("disabled_reason"),
+                inv.get("chatroom_url"),
+                inv.get("updated_at"),
+            ))
+        view["version"] = ":".join(str(value or "") for value in version_parts)
         views[int(item.id)] = view
     return {"messages": rows, "has_more": has_more, "identities": identities, "attachments": attachments, "views": views}
 
@@ -331,12 +374,13 @@ async def message_media_status(request: Request, message_id: int):
 async def message_history(request: Request, conversation_id: int, before_id: int = 0, after_id: int = 0, sync_ids: str = ""):
     """消息中心的增量加载接口:返回渲染好的消息行 HTML,前端直接插入到对话里。"""
 
-    enforce_role(request, "readonly")
+    user = enforce_role(request, "readonly")
+    can_edit = has_tenant_role(user, "operator")
     db = get_session()
     try:
         if db.get(Conversation, conversation_id) is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        page = load_conversation_messages(db, conversation_id, before_id=max(before_id, 0), after_id=max(after_id, 0))
+        page = load_conversation_messages(db, conversation_id, before_id=max(before_id, 0), after_id=max(after_id, 0), can_edit=can_edit)
         macro = templates.env.get_template("_message_rows.html").module.message_rows
         html = str(macro(page["messages"], page["identities"], page["views"])) if page["messages"] else ""
         result = {"html": html, "has_more": page["has_more"], "count": len(page["messages"])}
@@ -347,7 +391,7 @@ async def message_history(request: Request, conversation_id: int, before_id: int
                 raise HTTPException(status_code=400, detail="消息编号无效")
             if len(identifiers) > 100 or any(value <= 0 for value in identifiers):
                 raise HTTPException(status_code=400, detail="一次最多同步 100 条消息")
-            updates = load_conversation_messages(db, conversation_id, message_ids=identifiers)
+            updates = load_conversation_messages(db, conversation_id, message_ids=identifiers, can_edit=can_edit)
             result["updates_html"] = str(macro(updates["messages"], updates["identities"], updates["views"])) if updates["messages"] else ""
             result["removed_ids"] = list(db.scalars(select(Message.id).where(Message.conversation_id == conversation_id, Message.id.in_(identifiers), Message.status == "echo")).all())
         return JSONResponse(result)
@@ -516,7 +560,9 @@ async def messages_page(
         # 只有选中了会话才读消息;没有分页,更早的消息由页面向上滚动时通过 /messages/history 继续加载。
         if conversation_id:
             stages.append(("recent_messages_ms", perf_counter()))
-            page = load_conversation_messages(db, conversation_id)
+            current_user = getattr(request.state, "current_user", None)
+            can_edit = bool(current_user and has_tenant_role(current_user, "operator"))
+            page = load_conversation_messages(db, conversation_id, can_edit=can_edit)
         else:
             page = {"messages": [], "has_more": False, "identities": {}, "attachments": {}, "views": {}}
         # 选中群会话时,找到对应的群记录,线程头据此提供“群设置”入口。

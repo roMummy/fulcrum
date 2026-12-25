@@ -1,0 +1,128 @@
+{% set editing_model = model_form and model_form.operation == 'edit' %}
+<dialog class="app-modal" id="provider-model-editor" aria-labelledby="provider-model-editor-title"{% if model_form %} data-reopen{% endif %}>
+  <div class="app-modal-card">
+    <div class="app-modal-head">
+      <h2 id="provider-model-editor-title">{{ '编辑手动模型' if editing_model else '添加手动模型' }}</h2>
+      <button class="btn btn-secondary app-modal-close" type="button" data-modal-close aria-label="关闭">×</button>
+    </div>
+    <form method="post" action="/tenant/ai-providers/{{ provider.id }}/manual-models" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="hidden" name="operation" value="{{ 'edit' if editing_model else 'add' }}" />
+      <input type="hidden" name="original" value="{{ model_form.original if model_form else '' }}" />
+      <input type="hidden" name="revision" value="{{ model_form.revision if model_form else provider.revision }}" data-current-revision="{{ provider.revision }}" />
+      <label class="full-row" data-model-single{% if not editing_model %} hidden{% endif %}>
+        <span>模型 ID</span>
+        <input name="entry" maxlength="100" autocomplete="off" spellcheck="false" value="{{ model_form.entry if editing_model else '' }}" required{% if not editing_model %} disabled{% endif %} />
+      </label>
+      <label class="full-row" data-model-bulk{% if editing_model %} hidden{% endif %}>
+        <span>模型 ID（每行一个，可批量添加）</span>
+        <textarea name="entry" rows="5" maxlength="50500" spellcheck="false" placeholder="custom-model&#10;private-alias" required{% if editing_model %} disabled{% endif %}>{{ model_form.entry if model_form and not editing_model else '' }}</textarea>
+      </label>
+      <p class="full-row muted-text ai-provider-feedback" data-model-references{% if not editing_model %} hidden{% endif %}>如需更换实际使用的模型，请编辑对应的 AI 助手或群设置。</p>
+      <p class="full-row ai-provider-result" data-state="error" role="alert" data-model-error{% if not model_form %} hidden{% endif %}>{{ model_form.error if model_form else '' }}</p>
+      <div class="full-row form-actions-inline">
+        <button class="btn" type="submit">{{ '保存' if editing_model else '添加' }}</button>
+        <button class="btn btn-ghost" type="button" data-modal-close>取消</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
+{% if can_manage %}
+<dialog class="app-modal" id="provider-chat-check" aria-labelledby="provider-chat-check-title">
+  <div class="app-modal-card">
+    <div class="app-modal-head">
+      <h2 id="provider-chat-check-title">测试文本生成</h2>
+      <button class="btn btn-secondary app-modal-close" type="button" data-modal-close aria-label="关闭">×</button>
+    </div>
+    <form method="post" action="/tenant/ai-providers/{{ provider.id }}/check" class="form-grid" data-provider-check="provider-chat-result">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="hidden" name="kind" value="chat" />
+      <label class="full-row"><span>模型 ID</span><input name="model" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="provider-chat-hint" required /></label>
+      <p class="full-row muted-text ai-provider-feedback" id="provider-chat-hint">向所填模型发送一次短文本请求，可能产生费用。</p>
+      <p class="full-row ai-provider-result" id="provider-chat-result" role="status"></p>
+      <div class="full-row form-actions-inline">
+        <button class="btn" type="submit">开始测试</button>
+        <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+{% endif %}
+
+<dialog class="app-modal" id="provider-model-manager" aria-labelledby="provider-model-manager-title">
+  <div class="app-modal-card">
+    <div class="app-modal-head"><h2 id="provider-model-manager-title">管理模型</h2><button class="btn btn-secondary app-modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+    <form method="post" action="/tenant/ai-providers/{{ provider.id }}/catalog-choices" class="form-grid" data-model-manager>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="hidden" name="revision" value="{{ provider.revision }}" />
+      <label class="full-row checkbox-field"><input type="checkbox" name="follow_source"{% if provider.follow_source %} checked{% endif %} /><span>供应商新出的模型自动加入</span></label>
+      {% if provider.candidates %}
+      <label class="full-row"><span>搜索候选模型</span><input type="search" data-manager-search /></label>
+      <fieldset class="full-row ai-provider-candidates">
+        <legend>接口目录候选</legend>
+        {% for group in provider.candidates|sort(attribute='unknown')|groupby('unknown') %}
+          {% if group.grouper %}<h3>类型不明</h3><p class="section-meta">服务商没有标明这些模型是否支持对话，请确认后加入。</p>{% endif %}
+          {% for series in group.list|groupby('series') %}
+          <div data-manager-series><strong class="section-meta">{{ series.grouper }}</strong>
+          {% for item in series.list %}
+          <label class="checkbox-field" data-candidate="{{ item.id }}" data-candidate-name="{{ item.name }}" data-candidate-references="{{ item.references|join('、') }}">
+            <input type="checkbox" name="selected" value="{{ item.id }}"{% if item.selected %} checked{% endif %} />
+            <span><span class="ai-provider-model-id">{{ item.name }}</span>{% if item.name != item.id %} <span class="section-meta">{{ item.id }}</span>{% endif %}{% if item.missing %} <span class="section-meta">要补字段</span>{% endif %}{% if item.references %} <span class="section-meta">{{ item.references|join('、') }}</span>{% endif %}</span>
+          </label>
+          {% endfor %}
+          </div>
+          {% endfor %}
+        {% endfor %}
+      </fieldset>
+      <p class="full-row section-meta" data-candidate-limit></p>
+      {% else %}<p class="full-row muted-text">同步目录后可在这里加入或移除候选模型。</p>{% endif %}
+      <div class="full-row form-actions-inline">
+        <button class="btn" type="submit">完成</button><button class="btn btn-ghost" type="button" data-modal-close>取消</button>
+      </div>
+      <p class="full-row ai-provider-result" data-state="error" role="alert" data-manager-error></p>
+    </form>
+  </div>
+</dialog>
+
+{% include '_ai_provider_model_settings.html' %}
+
+<dialog class="app-modal" id="provider-icon-settings" aria-labelledby="provider-icon-title">
+  <div class="app-modal-card" data-provider-icons>
+    <div class="app-modal-head"><h2 id="provider-icon-title">供应商图标</h2><button class="btn btn-secondary app-modal-close" type="button" data-modal-close aria-label="关闭">×</button></div>
+    <form method="post" action="/tenant/ai-providers/{{ provider.id }}/icon" data-icon-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="hidden" name="revision" value="{{ provider.revision }}" />
+      <div class="form-actions-inline" aria-label="图标来源">
+        <button type="button" class="btn btn-secondary" data-icon-tab="built-in" aria-pressed="true">内置</button>
+        <button type="button" class="btn btn-secondary" data-icon-tab="upload" aria-pressed="false">上传</button>
+        <button type="button" class="btn btn-secondary" data-icon-tab="initial" aria-pressed="false">首字母</button>
+      </div>
+      <div data-icon-panel="built-in">
+        <label class="ai-provider-field"><span>搜索内置图标</span><input type="search" data-icon-search /></label>
+        <div class="ai-provider-template-grid">
+        {% for group, entries in preset_groups if group != '自定义' %}{% for preset in entries %}
+          <button class="btn btn-ghost" type="button" data-set-icon="{{ preset.id }}" data-icon-search-value="{{ preset.name }} {{ preset.id }}">{{ provider_symbol(preset.id, preset.name) }} {{ preset.name }}</button>
+        {% endfor %}{% endfor %}
+        </div>
+      </div>
+      <label class="ai-provider-field" data-icon-panel="upload" hidden><span>选择图片</span><input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" data-icon-file /></label>
+      <div data-icon-panel="initial" hidden><button class="btn btn-secondary" type="button" data-set-icon="initial">使用 {{ provider.name[:1]|upper }}</button></div>
+      {% if provider.custom_icon %}<button class="btn btn-ghost" type="button" data-set-icon="restore">恢复模板的图标</button>{% endif %}
+      <p class="ai-provider-result" data-state="error" role="alert" data-icon-error></p>
+    </form>
+  </div>
+</dialog>
+
+<template data-protocol-template>
+  <div data-protocol-check data-action="/tenant/ai-providers/{{ provider.id }}/check">
+    <p class="ai-provider-result" role="status" data-protocol-status></p>
+    <label class="ai-provider-field"><span>用于检测的模型 ID</span><input name="model" value="{{ (provider.models|selectattr('enabled')|selectattr('listed')|map(attribute='id')|first)|default('') }}" maxlength="100" /></label>
+    <button class="btn btn-secondary btn-small" data-protocol-run type="button">检测</button>
+    <ul class="ai-provider-model-list">
+    {% for key, label in protocols.items() %}
+      <li data-protocol-result="{{ key }}" hidden><div><strong>{{ label }}</strong> <span class="section-meta" data-protocol-current hidden>正在用</span></div>
+        <div><span class="ai-provider-result" data-protocol-message></span><small class="section-meta" data-protocol-detail></small></div>
+        <div class="form-actions-inline"><button class="btn btn-secondary btn-small" type="button" data-adopt-protocol hidden>用这个</button><button class="btn btn-ghost btn-small" type="button" data-copy-snippet hidden>复制服务商原文</button></div>
+      </li>
+    {% endfor %}
+    </ul>
+  </div>
+</template>

@@ -698,6 +698,7 @@ def send_ai_reply(
     replies: list[dict] | None = None,
     media_origin: str = "",
     source_message_id: int | None = None,
+    is_error: bool = False,
 ) -> list[dict]:
     """AI 核心向用户回一句话（缺参数时的追问）；复用插件自动出站链，保持引用等统一行为。"""
 
@@ -724,7 +725,13 @@ def send_ai_reply(
     if media_origin in {"ai_generated", "ai_edited"}:
         output["media_origin"] = media_origin
         output["source_message_id"] = source_message_id
-    return _dispatch_auto_outbound_messages(db, static_context, directory_context, output)
+    return _dispatch_auto_outbound_messages(
+        db,
+        static_context,
+        directory_context,
+        output,
+        is_error_reply=bool(is_error),
+    )
 
 
 def evaluate_dynamic_matches(
@@ -1243,6 +1250,7 @@ def _execute_candidate(
                 static_context,
                 context,
                 normalized.output,
+                is_error_reply=not normalized.ok,
             )
             logger.info(
                 "directory handler executed",
@@ -1329,6 +1337,7 @@ def _execute_candidate(
                     static_context,
                     context,
                     runtime_result.output,
+                    is_error_reply=not runtime_result.ok,
                 )
                 logger.info(
                     "runtime executor executed",
@@ -1462,6 +1471,8 @@ def _dispatch_auto_outbound_messages(
     static_context: PluginDispatchContext,
     context: DirectoryPluginContext,
     output: Mapping[str, Any],
+    *,
+    is_error_reply: bool = False,
 ) -> list[dict[str, Any]]:
     payloads = _build_auto_outbound_payloads(context, output)
     if not payloads:
@@ -1499,7 +1510,7 @@ def _dispatch_auto_outbound_messages(
         ]
 
     from app.services.channel_adapters import dispatch_outbound_message
-    from app.services.plugin_auto_revoke import auto_revoke_policy
+    from app.services.plugin_auto_revoke import auto_revoke_policy, merge_auto_revoke_policy
     from app.services.task_queue import enqueue_job
     from app.services.workwechat_cloud_poll import notify_cloud_job_enqueued, resolve_outbound_job_type
 
@@ -1553,8 +1564,12 @@ def _dispatch_auto_outbound_messages(
             # 微桥没有"出站 worker"这一步(手机直接 poll 命令),所以必须在入队的同时经统一出站函数留下消息记录,
             # 否则消息中心和统计里完全看不到机器人发出的消息(之前直接入队命令,message_id 一直是 None)。
             # 目录插件、原生插件和 AI 路由的回复共用有效绑定配置，群差异已经合并。
+            effective_auto_revoke = merge_auto_revoke_policy(
+                auto_revoke_policy(context.binding_config),
+                is_error_reply=bool(is_error_reply),
+            )
             message, adapter_result = dispatch_outbound_message(db, channel, conversation, payload,
-                auto_revoke=auto_revoke_policy(context.binding_config))
+                auto_revoke=effective_auto_revoke)
             if saved_image:
                 record_media_delivery(saved_image, job_id=adapter_result.get("job_id"), message_id=int(message.id))
             if not adapter_result.get("ok"):
@@ -1580,15 +1595,18 @@ def _dispatch_auto_outbound_messages(
             )
             continue
         else:
+            job_payload: dict[str, Any] = {
+                "channel_id": channel.id,
+                "conversation_id": conversation.id,
+                "payload": payload,
+                "plugin_code": context.plugin_code,
+            }
+            if is_error_reply:
+                job_payload["is_error_reply"] = True
             job = enqueue_job(
                 db,
                 job_type=resolve_outbound_job_type(channel),
-                payload={
-                    "channel_id": channel.id,
-                    "conversation_id": conversation.id,
-                    "payload": payload,
-                    "plugin_code": context.plugin_code,
-                },
+                payload=job_payload,
                 priority=90,
                 related_type="conversation",
                 related_id=conversation.id,

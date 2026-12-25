@@ -470,7 +470,11 @@ def _process_outbound_dispatch_job(db: Session, job: TaskJob, payload: dict[str,
     outbound_payload = payload.get("payload")
     if not isinstance(outbound_payload, dict):
         raise ValueError("payload_missing")
+    from app.services.message_actions import capabilities
+    from app.services.plugin_auto_revoke import binding_auto_revoke_policy, merge_auto_revoke_policy
+
     plugin_code = str(payload.get("plugin_code") or "").strip()
+    is_error_reply = bool(payload.get("is_error_reply"))
     auto_revoke = None
     if plugin_code:
         binding = db.scalar(select(BotPlugin).join(Plugin, Plugin.id == BotPlugin.plugin_id).where(
@@ -486,13 +490,11 @@ def _process_outbound_dispatch_job(db: Session, job: TaskJob, payload: dict[str,
 
             if not channel.is_enabled or channel.deleted_at is not None or not maibot_outbound_allowed(binding, conversation, payload):
                 return {"skipped": True, "reason": "maibot_assignment_changed"}
-        from app.services.message_actions import capabilities
-
         if binding is not None and capabilities(channel, conversation)["revoke"]:
-            from app.services.plugin_auto_revoke import binding_auto_revoke_policy
-
             # 只读取真实绑定及当前群差异，不把撤回计划持久化到出站任务载荷。
             auto_revoke = binding_auto_revoke_policy(db, binding, channel, conversation)
+    if is_error_reply and capabilities(channel, conversation)["revoke"]:
+        auto_revoke = merge_auto_revoke_policy(auto_revoke, is_error_reply=True)
     if _is_expired_outbound_job(job):
         age_seconds = _outbound_job_age_seconds(job)
         logger.warning(

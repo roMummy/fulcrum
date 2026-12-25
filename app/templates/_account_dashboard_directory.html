@@ -7,7 +7,7 @@
       {% for key, label in [('contacts','好友'),('groups','群组'),('members','群成员'),('messages','消息')] %}
       <a class="btn {{ 'btn-primary' if dashboard.tab == key else 'btn-secondary' }}" {% if dashboard.tab == key %}aria-current="page"{% endif %} href="{{ base }}?tab={{ key }}">{{ label }} {{ dashboard.counts[key] }}</a>
       {% endfor %}
-      {% if channel.channel_type == 'wechat_ipad' and dashboard.tab == 'contacts' %}<a class="btn btn-secondary" href="/contacts/requests?channel_id={{ channel.id }}&amp;return_to={{ list_return_to|urlencode }}">好友申请</a>{% endif %}
+      {% if channel.channel_type in ('wechat_ipad', 'wechat_webridge') and dashboard.tab == 'contacts' %}<a class="btn btn-secondary" href="/contacts/requests?channel_id={{ channel.id }}&amp;return_to={{ list_return_to|urlencode }}"><span>好友申请</span>{% if pending_friend_requests|default(0) > 0 %}<span class="btn-count-badge" aria-label="待处理 {{ pending_friend_requests }} 条">{{ pending_friend_requests }}</span>{% endif %}</a>{% endif %}
     </nav>
     <form method="get" action="{{ base }}" class="chip-row">
       <input type="hidden" name="tab" value="{{ dashboard.tab }}" />

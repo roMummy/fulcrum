@@ -1,0 +1,181 @@
+{% extends 'base.html' %}
+{# 微桥入群邀请收件箱：集中展示私聊收到的群邀请卡片，按需查询详情或手动同意加入。 #}
+{% block back %}<a class="page-back" href="{{ back_href|default('/chatrooms', true) }}" title="返回" aria-label="返回"><span class="i i-arrow-left" aria-hidden="true"></span></a>{% endblock %}
+{% block hero_actions %}
+{% set c = counts|default({}, true) %}
+<div class="chip-row">
+  <span class="page-meta">
+    共 <strong>{{ c.total|default(0) }}</strong> 条
+    <span class="meta-sep">·</span>待处理 <strong>{{ c.pending|default(0) }}</strong>
+    {% if c.done|default(0) %}<span class="meta-sep">·</span>已入群 <strong>{{ c.done }}</strong>{% endif %}
+    {% if c.attention|default(0) %}<span class="meta-sep">·</span>需关注 <strong>{{ c.attention }}</strong>{% endif %}
+  </span>
+</div>
+{% endblock %}
+{% block content %}
+{% set c = counts|default({}, true) %}
+{% set ch_list = channels|default([], true) %}
+{% set cur_channel_id = channel_id|default(0) %}
+{% set cur_status = status|default('', true) %}
+{% set show_channel_col = ch_list|length != 1 %}
+<section class="work-surface">
+  <div class="inv-toolbar">
+    <form method="get" action="/chatrooms/invitations" class="compact-filter-form">
+      {% if back_href and back_href != '/chatrooms' %}
+      <input type="hidden" name="return_to" value="{{ back_href }}" />
+      {% endif %}
+      {% if ch_list|length > 1 %}
+      <label class="compact-filter-field">
+        <span>账号</span>
+        <select name="channel_id">
+          <option value="0">全部账号</option>
+          {% for ch in ch_list %}
+          <option value="{{ ch.id }}"{% if cur_channel_id == ch.id %} selected{% endif %}>{{ ch.name }}{% if not ch.online %}（离线）{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endif %}
+      <label class="compact-filter-field">
+        <span>状态</span>
+        <select name="status">
+          <option value=""{% if not cur_status %} selected{% endif %}>全部（{{ c.total|default(0) }}）</option>
+          <option value="pending"{% if cur_status == 'pending' %} selected{% endif %}>待处理（{{ c.pending|default(0) }}）</option>
+          <option value="done"{% if cur_status == 'done' %} selected{% endif %}>已入群（{{ c.done|default(0) }}）</option>
+          <option value="attention"{% if cur_status == 'attention' %} selected{% endif %}>需关注（{{ c.attention|default(0) }}）</option>
+        </select>
+      </label>
+      <div class="compact-filter-actions">
+        <button class="btn btn-icon" type="submit" title="筛选" aria-label="筛选"><span class="i i-filter" aria-hidden="true"></span></button>
+        {% if cur_channel_id or cur_status %}
+        <a class="btn btn-secondary btn-icon" href="/chatrooms/invitations{% if back_href and back_href != '/chatrooms' %}?return_to={{ back_href|urlencode }}{% endif %}" title="清除筛选" aria-label="清除筛选"><span class="i i-x" aria-hidden="true"></span></a>
+        {% endif %}
+      </div>
+    </form>
+    <p class="inv-scope-note muted-text"><span class="i i-info" aria-hidden="true"></span><span>仅支持近期收到的私聊入群邀请</span></p>
+  </div>
+
+  {% if rows %}
+  <div class="table-scroll">
+    <table class="table inv-table">
+      <thead>
+        <tr>
+          <th>邀请人</th>
+          <th>目标群 / 邀请摘要</th>
+          {% if show_channel_col %}<th>账号</th>{% endif %}
+          <th class="col-time">收到时间</th>
+          <th>状态</th>
+          <th class="col-action">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        {% set tone_class = 'chip-success' if row.status_tone == 'success' else 'badge-info' if row.status_tone == 'working' else 'badge-warning' if row.status_tone == 'warning' else 'badge-error' if row.status_tone == 'error' else 'chip-outline' %}
+        {% set is_busy = row.status in ('querying', 'accepting') %}
+        {% set is_done = row.status in ('joined', 'already_joined') %}
+        {% set primary_target = row.room_name or row.card_title or '入群邀请' %}
+        {% set fallback_reason = '原消息已超出手机缓存窗口（仅支持近期收到的私聊入群邀请）' if row.error_code == 'MESSAGE_CONTEXT_NOT_FOUND' else '' %}
+        {% set reason_text = row.error_message or fallback_reason %}
+        <tr>
+          <td>
+            <div class="inv-cell-stack">
+              <strong class="inv-primary">{{ row.inviter_name or row.inviter_external_id or '未知邀请人' }}</strong>
+              {% if row.inviter_name and row.inviter_external_id and row.inviter_name != row.inviter_external_id %}
+              <span class="inv-sub">{{ row.inviter_external_id }}</span>
+              {% endif %}
+            </div>
+          </td>
+          <td>
+            <div class="inv-cell-stack">
+              <div class="inv-target-line">
+                <strong class="inv-primary">{{ primary_target }}</strong>
+                {% if row.member_count is not none %}
+                <span class="inv-member-count">{{ row.member_count }} 人</span>
+                {% endif %}
+              </div>
+              {% if row.card_desc and row.card_desc != primary_target %}
+              <span class="inv-desc">{{ row.card_desc }}</span>
+              {% endif %}
+              {% if row.warning %}
+              <span class="inv-warning">{{ row.warning }}</span>
+              {% endif %}
+            </div>
+          </td>
+          {% if show_channel_col %}
+          <td class="muted-text">{{ row.channel_name or '-' }}</td>
+          {% endif %}
+          <td class="col-time"{% if row.checked_at %} title="最近核查：{{ row.checked_at|bj_time }}"{% endif %}>{{ row.received_at|bj_time if row.received_at else '-' }}</td>
+          <td>
+            <div class="inv-status-cell">
+              <span class="chip {{ tone_class }}">{{ row.status_label or row.status }}</span>
+              {% if reason_text %}
+              <span class="inv-reason">{{ reason_text }}</span>
+              {% elif row.restriction_code %}
+              <span class="inv-reason">{{ row.restriction_code }}</span>
+              {% elif not is_busy and not is_done and not (can_edit and row.can_accept) and row.disabled_reason and (can_edit and row.can_query) %}
+              <span class="inv-reason">{{ row.disabled_reason }}</span>
+              {% endif %}
+            </div>
+          </td>
+          <td class="col-action">
+            <div class="row-controls">
+              {% if is_busy %}
+              <button class="btn btn-small btn-secondary" type="button" disabled aria-busy="true">
+                <span class="i i-clock" aria-hidden="true"></span>
+                <span>{{ '提交中…' if row.status == 'accepting' else '查询中…' }}</span>
+              </button>
+              {% else %}
+                {% if row.chatroom_url %}
+                <a class="btn btn-small btn-secondary" href="{{ row.chatroom_url }}?return_to={{ current_list_url|urlencode }}">
+                  <span class="i i-users" aria-hidden="true"></span>
+                  <span>查看群聊</span>
+                </a>
+                {% elif is_done %}
+                <a class="btn btn-small btn-secondary" href="/chatrooms?channel_id={{ row.channel_id }}">
+                  <span class="i i-users" aria-hidden="true"></span>
+                  <span>查看群聊</span>
+                </a>
+                {% endif %}
+                {% if can_edit and row.can_query %}
+                <form method="post" action="/channels/{{ row.channel_id }}/wechat-webridge/invitations/{{ row.id }}/query" data-action-feedback data-refresh-on-error="1">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <input type="hidden" name="return_to" value="{{ current_list_url }}" />
+                  <button class="btn btn-small btn-secondary" type="submit" title="查询邀请详情与最新群状态">
+                    <span class="i i-refresh" aria-hidden="true"></span>
+                    <span>{{ '刷新状态' if row.status in ('accepted', 'unknown', 'restricted', 'failed') else '查询详情' }}</span>
+                  </button>
+                </form>
+                {% endif %}
+                {% if can_edit and row.can_accept %}
+                <form method="post" action="/channels/{{ row.channel_id }}/wechat-webridge/invitations/{{ row.id }}/accept" data-action-feedback data-refresh-on-error="1">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <input type="hidden" name="return_to" value="{{ current_list_url }}" />
+                  <button class="btn btn-small" type="submit">
+                    <span class="i i-check" aria-hidden="true"></span>
+                    <span>同意加入</span>
+                  </button>
+                </form>
+                {% endif %}
+                {% if not (row.chatroom_url or is_done or (can_edit and (row.can_query or row.can_accept))) %}
+                <span class="inv-disabled-reason">{{ row.disabled_reason or '暂不可操作' }}</span>
+                {% endif %}
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if paging is defined and paging %}
+  {% include '_pager.html' %}
+  {% endif %}
+  {% else %}
+  <div class="inv-empty">
+    <p class="muted-text">{{ '当前筛选条件下没有入群邀请。' if (cur_channel_id or cur_status) else '暂无入群邀请。微桥在线账号收到私聊群邀请后，会出现在这里。' }}</p>
+    {% if cur_channel_id or cur_status %}
+    <a class="btn btn-secondary" href="/chatrooms/invitations{% if back_href and back_href != '/chatrooms' %}?return_to={{ back_href|urlencode }}{% endif %}">清除筛选</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

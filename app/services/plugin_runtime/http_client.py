@@ -27,6 +27,7 @@ from app.services.plugin_runtime.proxy import (
     current_plugin_proxy,
     proxy_request_host,
 )
+from app.services.safe_fetch import public_http_destination
 
 
 logger = get_logger(__name__)
@@ -42,6 +43,7 @@ SENSITIVE_HEADER_NAMES = {
     "cookie",
     "set-cookie",
     "x-api-key",
+    "x-goog-api-key",
     "api-key",
 }
 SENSITIVE_QUERY_KEYWORDS = ("token", "key", "secret", "password", "signature", "authorization")
@@ -105,12 +107,14 @@ class PluginHttpClient:
         opener_factory: Callable[[int], OpenerDirector] | None = None,
         clock: Callable[[], float] = time.monotonic,
         proxy: PluginProxyEndpoint | None | object = _UNSET,
+        public_only: bool = False,
     ):
         self._opener_factory = opener_factory
         self._clock = clock
         # 显式传入的 proxy 优先于当前插件执行上下文。
         # 并行下载线程不继承 ContextVar；在创建执行专用客户端时固定本次路由。
         self._proxy = current_plugin_proxy() if proxy is _UNSET and current_plugin_proxy() is not None else proxy
+        self._public_only = public_only
 
     def request(
         self,
@@ -125,6 +129,7 @@ class PluginHttpClient:
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         max_redirects: int = 3,
         retry_count: int = 0,
+        redact_headers: tuple[str, ...] = (),
     ) -> PluginHttpResponse:
         """执行一次受控 HTTP 请求，只有 GET 和 HEAD 可以自动重试。"""
 
@@ -132,6 +137,12 @@ class PluginHttpClient:
         if normalized_method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
             raise PluginHttpError("插件 HTTP 方法不受支持")
         normalized_url = validate_http_url(url)
+        destination = None
+        if self._public_only:
+            try:
+                destination = public_http_destination(normalized_url)
+            except ValueError as exc:
+                raise PluginHttpError("站点未通过外部请求地址校验") from exc
         normalized_headers = {str(key): str(value) for key, value in dict(headers or {}).items()}
         encoded_body = _encode_request_body(body=body, json_body=json_body, headers=normalized_headers)
         # urllib 的 open 超时也覆盖等待响应头；非流式绘图不能被隐式截成 60 秒。
@@ -139,6 +150,8 @@ class PluginHttpClient:
         total_timeout = _bounded_float(total_timeout_seconds, minimum=0.1, maximum=300.0)
         response_limit = max(1, min(int(max_response_bytes), MAX_RESPONSE_BYTES))
         redirect_limit = max(0, min(int(max_redirects), MAX_REDIRECTS))
+        if self._public_only:
+            redirect_limit = 0
         retries = max(0, min(int(retry_count), 2)) if normalized_method in {"GET", "HEAD"} else 0
 
         request = Request(
@@ -158,8 +171,11 @@ class PluginHttpClient:
             "plugin http request started",
             extra={
                 "method": normalized_method,
-                "url": redact_url(normalized_url),
-                "headers": sanitize_http_headers(normalized_headers),
+                "url": urlsplit(normalized_url).hostname if self._public_only else redact_url(normalized_url),
+                "headers": sanitize_http_headers({
+                    name: REDACTED_VALUE if name.lower() in redact_headers else value
+                    for name, value in normalized_headers.items()
+                }),
                 "max_response_bytes": response_limit,
             },
         )
@@ -170,7 +186,7 @@ class PluginHttpClient:
             opener = (
                 self._opener_factory(redirect_limit)
                 if self._opener_factory is not None
-                else _build_limited_opener(redirect_limit, proxy)
+                else _build_limited_opener(redirect_limit, proxy, destination)
             )
             try:
                 response = opener.open(request, timeout=min(connect_timeout, remaining))
@@ -294,14 +310,15 @@ class _BypassProxyHandler(ProxyHandler):
 class _SocksHTTPConnection(HTTPConnection):
     """使用 PySocks 建立到目标站的 SOCKS5 隧道。"""
 
-    def __init__(self, *args: Any, endpoint: PluginProxyEndpoint, **kwargs: Any):
+    def __init__(self, *args: Any, endpoint: PluginProxyEndpoint, address: str | None = None, **kwargs: Any):
         self._proxy_endpoint = endpoint
+        self._address = address
         super().__init__(*args, **kwargs)
 
     def connect(self) -> None:
         self.sock = _open_socks_socket(
             self._proxy_endpoint,
-            self.host,
+            self._address or self.host,
             self.port,
             self.timeout,
         )
@@ -310,14 +327,15 @@ class _SocksHTTPConnection(HTTPConnection):
 class _SocksHTTPSConnection(HTTPSConnection):
     """在 SOCKS5 隧道上继续做目标站 TLS 校验。"""
 
-    def __init__(self, *args: Any, endpoint: PluginProxyEndpoint, **kwargs: Any):
+    def __init__(self, *args: Any, endpoint: PluginProxyEndpoint, address: str | None = None, **kwargs: Any):
         self._proxy_endpoint = endpoint
+        self._address = address
         super().__init__(*args, **kwargs)
 
     def connect(self) -> None:
         raw_socket = _open_socks_socket(
             self._proxy_endpoint,
-            self.host,
+            self._address or self.host,
             self.port,
             self.timeout,
         )
@@ -327,39 +345,86 @@ class _SocksHTTPSConnection(HTTPSConnection):
 class _SocksHTTPHandler(HTTPHandler):
     """SOCKS 代理下的 HTTP 请求；绕过主机回退到直连。"""
 
-    def __init__(self, endpoint: PluginProxyEndpoint):
+    def __init__(self, endpoint: PluginProxyEndpoint, destination=None):
         super().__init__()
         self._endpoint = endpoint
+        self._destination = destination
 
     def http_open(self, req):  # noqa: ANN001
         if self._endpoint.bypasses(proxy_request_host(req.full_url)):
-            return super().http_open(req)
-        return self.do_open(partial(_SocksHTTPConnection, endpoint=self._endpoint), req)
+            return self.do_open(partial(_pinned_connection, HTTPConnection, self._destination), req)
+        return self.do_open(partial(_SocksHTTPConnection, endpoint=self._endpoint,
+                                    address=self._destination[1][0] if self._destination else None), req)
 
 
 class _SocksHTTPSHandler(HTTPSHandler):
     """SOCKS 代理下的 HTTPS 请求；绕过主机回退到直连。"""
 
-    def __init__(self, endpoint: PluginProxyEndpoint):
+    def __init__(self, endpoint: PluginProxyEndpoint, destination=None):
         super().__init__()
         self._endpoint = endpoint
+        self._destination = destination
 
     def https_open(self, req):  # noqa: ANN001
         if self._endpoint.bypasses(proxy_request_host(req.full_url)):
-            return super().https_open(req)
+            factory = partial(_pinned_connection, HTTPSConnection, self._destination)
+        else:
+            factory = partial(_SocksHTTPSConnection, endpoint=self._endpoint,
+                              address=self._destination[1][0] if self._destination else None)
         return self.do_open(
-            partial(_SocksHTTPSConnection, endpoint=self._endpoint),
+            factory,
             req,
             context=self._context,
             check_hostname=self._check_hostname,
         )
 
 
+def _pinned_connection(connection_type, destination, *args, **kwargs):
+    connection = connection_type(*args, **kwargs)
+    if not destination or connection.host.lower() != destination[0].lower():
+        # 对配置过的 HTTP 前向代理保留代理连接，代理本身负责目标侧出口限制。
+        return connection
+
+    def connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+        last_error = None
+        for ip in destination[1]:
+            try:
+                return socket.create_connection((ip, address[1]), timeout, source_address)
+            except OSError as exc:
+                last_error = exc
+        raise last_error or OSError("未找到已验证的上游地址")
+
+    connection._create_connection = connect
+    return connection
+
+
+class _PinnedHTTPHandler(HTTPHandler):
+    def __init__(self, destination):
+        super().__init__()
+        self._destination = destination
+
+    def http_open(self, req):
+        return self.do_open(partial(_pinned_connection, HTTPConnection, self._destination), req)
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    def __init__(self, destination):
+        super().__init__()
+        self._destination = destination
+
+    def https_open(self, req):
+        return self.do_open(partial(_pinned_connection, HTTPSConnection, self._destination), req,
+                            context=self._context, check_hostname=self._check_hostname)
+
+
 def _build_limited_opener(
     max_redirects: int,
     proxy: PluginProxyEndpoint | None = None,
+    destination=None,
 ) -> OpenerDirector:
     handlers: list[Any] = [_LimitedRedirectHandler(max_redirects)]
+    if destination and (proxy is None or proxy is DIRECT_PROXY or proxy.proxy_type == "http"):
+        handlers.extend((_PinnedHTTPHandler(destination), _PinnedHTTPSHandler(destination)))
     if proxy is None:
         return build_opener(*handlers)
     if proxy is DIRECT_PROXY:
@@ -368,8 +433,8 @@ def _build_limited_opener(
         handlers.append(_BypassProxyHandler(proxy))
     else:
         handlers.append(ProxyHandler({}))
-        handlers.append(_SocksHTTPHandler(proxy))
-        handlers.append(_SocksHTTPSHandler(proxy))
+        handlers.append(_SocksHTTPHandler(proxy, destination))
+        handlers.append(_SocksHTTPSHandler(proxy, destination))
     return build_opener(*handlers)
 
 

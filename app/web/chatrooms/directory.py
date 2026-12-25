@@ -42,6 +42,8 @@ from app.services.wechat_ipad.chatrooms import update_group_plugin_scope_enabled
 from app.services.wechat_ipad.operations.group_rename import available as rename_available
 from app.services.wechat_webridge import (
     directory_sync as webridge_directory_sync,
+    friend_requests as webridge_friend_requests,
+    group_invitations as webridge_group_invitations,
     invitation_sync as webridge_invitation_sync,
     wakeup as webridge_wakeup,
 )
@@ -222,6 +224,7 @@ async def chatroom_directory_page(request: Request, q: str = "", channel_id: int
 
     db = get_session()
     try:
+        user = require_user(request)
         directory = build_chatroom_directory(db, keyword=q, channel_id=channel_id, status=status, page=page)
         return render(
             request,
@@ -231,10 +234,12 @@ async def chatroom_directory_page(request: Request, q: str = "", channel_id: int
             channels=channel_options(db),
             pager_base=_directory_pager_base("/chatrooms", q=directory["keyword"], channel_id=channel_id, status=directory["status"]),
             notice=request.query_params.get("notice", ""),
-            can_edit=has_tenant_role(require_user(request), "operator"),
+            can_edit=has_tenant_role(user, "operator"),
             sync_channels=_webridge_directory_sync_channels(db),
             sync_action="/chatrooms/sync",
             sync_label="同步群聊",
+            pending_group_invitations=webridge_group_invitations.pending_invitation_count(db, user.tenant_id),
+            has_webridge_channels=webridge_group_invitations.has_webridge_channels(db, user.tenant_id),
         )
     finally:
         db.close()
@@ -342,6 +347,7 @@ async def contact_directory_page(request: Request, q: str = "", channel_id: int 
 
     db = get_session()
     try:
+        user = require_user(request)
         directory = build_contact_directory(db, keyword=q, channel_id=channel_id, page=page)
         return render(
             request,
@@ -350,10 +356,11 @@ async def contact_directory_page(request: Request, q: str = "", channel_id: int 
             directory=directory,
             channels=channel_options(db),
             pager_base=_directory_pager_base("/contacts", q=directory["keyword"], channel_id=channel_id),
-            can_edit=has_tenant_role(require_user(request), "operator"),
+            can_edit=has_tenant_role(user, "operator"),
             sync_channels=_webridge_directory_sync_channels(db),
             sync_action="/contacts/sync",
             sync_label="同步好友",
+            pending_friend_requests=webridge_friend_requests.pending_count(db, user.tenant_id),
             notice=request.query_params.get("notice", ""),
         )
     finally:

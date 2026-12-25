@@ -76,6 +76,7 @@ from app.web.channels.webridge import router as channels_webridge_router
 from app.web.channels.workwechat_contacts import router as channels_workwechat_contacts_router
 from app.web.chatrooms.directory import router as chatrooms_directory_router
 from app.web.chatrooms.friend_requests import router as friend_requests_router
+from app.web.chatrooms.group_invitations import router as group_invitations_router
 from app.web.chatrooms.management import router as chatrooms_management_router
 from app.web.chatrooms.plugin_settings import router as chatrooms_plugin_settings_router
 from app.web.contact_check import router as contact_check_router
@@ -361,6 +362,7 @@ app.include_router(channels_webridge_router)
 app.include_router(channels_workwechat_contacts_router)
 app.include_router(chatrooms_directory_router)
 app.include_router(friend_requests_router)
+app.include_router(group_invitations_router)
 app.include_router(chatrooms_management_router)
 app.include_router(chatrooms_plugin_settings_router)
 app.include_router(plugins_routes_router)

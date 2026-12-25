@@ -33,6 +33,7 @@ _LABELS = {
     "create_group": "创建群聊", "rename_group": "修改群名称", "set_group_name": "修改群名称",
     "set_group_self_nickname": "修改群昵称", "quit_group": "退出群聊",
     "set_friend_remark": "修改好友备注", "accept_friend_request": "好友请求处理",
+    "get_group_invitation": "查询入群邀请", "accept_group_invitation": "同意入群邀请",
 }
 _DIRECTORIES = {
     "friends": ("contacts", ("items", "friends", "contacts"), ("account_id", "user_name", "wxid", "username", "id"), "位好友"),
@@ -100,6 +101,21 @@ def _completed_message(job: TaskJob, action: str, label: str) -> str | None:
         if action in _DIRECTORIES:
             count = _directory_count(detail, action)
             return f"{label}完成，{count[0]} {count[1]}" if count is not None else None
+        if action == "accept_friend_request":
+            return f"{label}完成，已通过申请"
+        if action in {"get_group_invitation", "accept_group_invitation"}:
+            inner = as_object(detail.get("result")) or detail
+            status = str(inner.get("status") or "").strip().lower()
+            room_name = str(inner.get("room_name") or inner.get("group_name") or "").strip()
+            if status == "joined":
+                return f"{label}完成，已加入「{room_name}」" if room_name else f"{label}完成，已入群"
+            if status == "already_joined":
+                return f"{label}完成，已在「{room_name}」群中" if room_name else f"{label}完成，已在群中"
+            if status == "accepted":
+                return f"{label}已提交，请刷新确认入群结果"
+            if status == "ready":
+                return f"{label}完成，可加入「{room_name}」" if room_name else f"{label}完成，可加入群聊"
+            return f"{label}完成"
         return f"{label}完成"
     adapter_result = result.get("adapter_result")
     if result.get("action") != action or not isinstance(adapter_result, dict) or _has_failure(adapter_result):

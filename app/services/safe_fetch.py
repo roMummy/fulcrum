@@ -44,6 +44,13 @@ def ensure_public_http_url(url: str) -> str:
     return _public_target(url)[0].geturl()
 
 
+def public_http_destination(url: str):
+    """Return the public hostname and resolved socket addresses for pinned connections."""
+
+    parsed, infos = _public_target(url)
+    return parsed.hostname, tuple(info[4][0] for info in infos)
+
+
 def _public_target(url: str):
     parsed = urlsplit(str(url or "").strip())
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:

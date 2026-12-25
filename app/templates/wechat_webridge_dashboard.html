@@ -3,8 +3,9 @@
 {% from '_identity.html' import identity %}
 {% from '_dashboard_chart.html' import trend_chart %}
 {% block hero_actions %}
+{% set inv_return_to = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
 <div class="hero-action-cluster">
-  
+  <a class="btn btn-secondary" href="/chatrooms/invitations?channel_id={{ channel.id }}&return_to={{ inv_return_to|urlencode }}"><span class="i i-mail" aria-hidden="true"></span><span>入群邀请</span>{% if pending_group_invitations|default(0) %}<span class="btn-count-badge" aria-label="待处理 {{ pending_group_invitations }} 条">{{ pending_group_invitations }}</span>{% endif %}</a>
   {# 同步命令放在页头，随时可点；命令进入手机长轮询队列。 #}
   {% for cmd, label in [('friends_all','同步好友'),('official_accounts','同步公众号'),('groups_all','同步群组')] %}
   <form method="post" action="/channels/{{ channel.id }}/wechat-webridge/command" data-action-feedback><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="hidden" name="command_name" value="{{ cmd }}" /><input type="hidden" name="args_json" value="{}" /><button class="btn" type="submit">{{ label }}</button></form>

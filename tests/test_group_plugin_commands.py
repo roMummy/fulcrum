@@ -49,7 +49,7 @@ def test_custom_sign_executes_with_group_config_and_preserves_original(message_s
     """匹配、原生执行和真实 SQL 原文必须同时正确，避免只有表单保存成功。"""
 
     factory, ids = message_sign_fixture
-    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args: [])
+    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args, **kwargs: [])
     monkeypatch.setattr(plugin_directory, '_start_channel_typing_indicator', lambda *args: None)
     with tenant_scope(ids['tenant_id']), tenant_session(factory) as db:
         channel, binding = _configure(db, ids, command_overrides={'签到': ['打卡'], '补签': ['补打卡']},
@@ -122,7 +122,7 @@ def test_second_sign_command_dispatches_to_makeup_business(message_sign_fixture,
     """补签必须独立进入补签业务；无历史记录时返回业务提示，而非无效命令。"""
 
     factory, ids = message_sign_fixture
-    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args: [])
+    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args, **kwargs: [])
     monkeypatch.setattr(plugin_directory, '_start_channel_typing_indicator', lambda *args: None)
     with tenant_scope(ids['tenant_id']), tenant_session(factory) as db:
         channel, _binding = _configure(db, ids, command_overrides={'签到':['打卡'], '补签':['补打卡']})
@@ -171,7 +171,7 @@ def test_weather_custom_command_reaches_runtime_with_complete_arguments(message_
 
     factory, ids = message_sign_fixture
     requests = []
-    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args: [])
+    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args, **kwargs: [])
     monkeypatch.setattr(plugin_directory, '_start_channel_typing_indicator', lambda *args: None)
 
     def capture(_db, request):
@@ -215,7 +215,7 @@ def test_require_mention_command_matches_after_stripping_wechat_mention(message_
 
     factory, ids = message_sign_fixture
     requests = []
-    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args: [])
+    monkeypatch.setattr(plugin_directory, '_dispatch_auto_outbound_messages', lambda *args, **kwargs: [])
     monkeypatch.setattr(plugin_directory, '_start_channel_typing_indicator', lambda *args: None)
 
     def capture(_db, request):

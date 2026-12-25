@@ -1,0 +1,40 @@
+<dialog class="app-modal" id="provider-add" aria-labelledby="provider-add-title">
+  <div class="app-modal-card">
+    <div class="app-modal-head">
+      <h2 id="provider-add-title">添加服务商</h2>
+      <button type="button" class="btn btn-secondary app-modal-close" aria-label="关闭" data-modal-close>×</button>
+    </div>
+    <div data-add-templates>
+      <label class="ai-provider-field"><span>搜索模板</span><input type="search" data-add-search placeholder="名称、ID 或地区" autofocus /></label>
+      {% for group, entries in preset_groups %}
+      <section data-add-group>
+        <h3>{{ group }}</h3>
+        <div class="ai-provider-template-grid">
+        {% for preset in entries %}
+          <button type="button" class="btn btn-secondary" data-add-template="{{ preset.id }}" data-name="{{ preset.name }}"
+            data-protocol="{{ preset.protocol }}" data-blank="{{ 'true' if preset.group == '自定义' else 'false' }}"
+            data-regions="{{ preset.regions|tojson|forceescape }}" data-search="{{ preset.name }} {{ preset.id }} {{ preset.regions.keys()|join(' ') }} {{ group }}"
+            {% if preset.reason %}disabled{% endif %}>
+            {{ provider_symbol(preset.id, preset.name) }}
+            <span><strong>{{ preset.name }}</strong><small>{{ preset.reason or (preset.models|length ~ ' 个模型' if preset.models else '填写自己的接口') }}{% if preset.regions %} · {{ preset.regions.keys()|join(' / ') }}{% endif %}{% if preset.keyless %} · 无需认证{% endif %}{% if preset.id in added_templates %} · 已添加，可再添加一份{% endif %}</small></span>
+          </button>
+        {% endfor %}
+        </div>
+      </section>
+      {% endfor %}
+      <p data-add-no-results hidden>未找到匹配的模板。</p>
+    </div>
+    <form action="/tenant/ai-providers/save" method="post" class="form-grid" data-add-form hidden>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="hidden" name="enabled" value="on" /><input type="hidden" name="template" />
+      <div data-add-custom class="full-row form-grid" hidden>
+        <label><span>名称</span><input name="name" maxlength="100" /></label>
+        <label class="full-row"><span>接口地址</span><input name="api_base" type="url" maxlength="255" placeholder="https://api.example.com/v1" /></label>
+        <label class="full-row"><span>接口格式</span><select name="protocol" data-native-select>{% for key, label in protocols.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+      </div>
+      <label class="full-row" data-add-region hidden><span>地区</span><select name="region" data-native-select></select></label>
+      <div class="full-row form-actions-inline"><button class="btn" type="submit">添加</button><button class="btn btn-secondary" type="button" data-add-back>返回</button></div>
+    </form>
+    <p class="ai-provider-result" data-state="error" data-add-error role="alert"></p>
+  </div>
+</dialog>

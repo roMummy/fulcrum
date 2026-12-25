@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.models.entities import Channel, Conversation
@@ -118,18 +119,32 @@ class WechatWeBridgeAdapter(BaseChannelAdapter):
         if not content.strip():
             content = {"image": "[图片]", "voice": "[语音]", "video": "[视频]", "emoji": "[表情]", "file": "[文件]"}.get(message_type, content)
         is_group = bool(body.get("is_group") or body.get("room_id") or str(conversation_id).endswith("@chatroom"))
+        app_msg_title = _strip_cdata(body.get("app_msg_title"))
+        app_msg_desc = _strip_cdata(body.get("app_msg_desc"))
+        app_msg_url = _strip_cdata(body.get("app_msg_url"))
+        app_msg_type = body.get("app_msg_type")
+        media_fields = {
+            key: body.get(key)
+            for key in ("image_md5", "image_aes_key", "image_thumb_url", "image_mid_url", "voice_url", "voice_aes_key", "emoji_cdn_url", "app_thumb_url")
+            if body.get(key)
+        }
+        if app_msg_url:
+            media_fields["app_msg_url"] = app_msg_url
         details = {
             "headers_used": sorted((headers or {}).keys()),
             "event_name": event_name,
             "raw_message_type": body.get("raw_message_type"),
             "msg_subtype": body.get("msg_subtype"),
+            "app_msg_type": app_msg_type,
+            "app_msg_title": app_msg_title or None,
+            "app_msg_desc": app_msg_desc or None,
             # 微桥 is_at 表示本条消息是否 @ 了当前登录账号，插件匹配与 AI 调度据此判断是否被呼叫。
             "mentioned_self": bool(body.get("is_at")),
             "content_xml": body.get("content_xml"),
             "create_time": body.get("create_time"),
             "mention_user_list": body.get("at_user_list") if isinstance(body.get("at_user_list"), list) else [],
             "quote_message_id": body.get("quote_msg_id"),
-            "media": {key: body.get(key) for key in ("image_md5", "image_aes_key", "image_thumb_url", "image_mid_url", "voice_url", "voice_aes_key", "emoji_cdn_url", "app_msg_url", "app_thumb_url") if body.get(key)},
+            "media": media_fields,
             "payment": {key: body.get(key) for key in ("red_packet_id", "transfer_id", "message_id", "from_user", "to_user", "payer_username", "receiver_username", "amount_fen", "amount_text", "control_transaction_id") if body.get(key) is not None},
             "contact": {key: body.get(key) for key in ("contact_id", "contact_ref", "encrypt_username", "ticket", "nickname") if body.get(key) is not None},
             "group": {key: body.get(key) for key in ("room_id", "member_id", "member_ids", "group_name", "room_name", "room_remark", "operation") if body.get(key) is not None},
@@ -189,7 +204,7 @@ class WechatWeBridgeAdapter(BaseChannelAdapter):
                 "chat_type": "group" if is_group else "direct",
             },
             "message": {
-                "content": content or (body.get("pat_template") or body.get("app_msg_title") or event_name),
+                "content": content or (body.get("pat_template") or app_msg_title or event_name),
                 "sender_id": str(body.get("sender_id") or body.get("from") or "").strip() or None,
                 "sender_name": body.get("sender_name") or body.get("nickname") or body.get("nick_name"),
                 "message_type": message_type,
@@ -200,6 +215,21 @@ class WechatWeBridgeAdapter(BaseChannelAdapter):
 
 
 _MEMBER_EVENT_TYPES = {"group_member_join": "join", "group_member_leave": "left", "group_member_nickname_change": "rename"}
+_CDATA_RE = re.compile(r"^\s*<!\[CDATA\[(.*?)\]\]>\s*$", re.DOTALL)
+
+
+def _strip_cdata(value: Any) -> str:
+    """剥离微桥 8080 卡片字段外层的 <![CDATA[...]]> 与首尾空白。"""
+
+    if value is None:
+        return ""
+    cleaned = str(value).strip()
+    while True:
+        match = _CDATA_RE.match(cleaned)
+        if not match:
+            break
+        cleaned = match.group(1).strip()
+    return cleaned
 
 
 def _own_account_id(channel: Channel | None, payload: dict[str, Any]) -> str:

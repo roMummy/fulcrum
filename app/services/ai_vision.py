@@ -34,6 +34,7 @@ class VisionConfig:
     api_base: str
     model: str
     api_key: str = field(repr=False)
+    provider_config: ai_providers.ModelConfig | None = field(default=None, repr=False)
 
 
 def snapshot_setting(setting: TenantAiSetting) -> VisionConfig | None:
@@ -42,7 +43,7 @@ def snapshot_setting(setting: TenantAiSetting) -> VisionConfig | None:
     if not setting.vision_enabled:
         return None
     config = ai_providers.snapshot(setting.vision_provider, setting.tenant_id, setting.vision_model)
-    return VisionConfig(config.api_base, config.model, config.api_key) if config else None
+    return VisionConfig(config.api_base, config.model, config.api_key, config) if config and config.vision is not False else None
 
 
 def normalize_image(data: bytes, *, caption: str = "") -> GenerationImage:
@@ -131,7 +132,9 @@ def test_connection(config: VisionConfig | None) -> tuple[bool, str]:
     buffer = io.BytesIO()
     Image.new("RGB", (64, 64), "red").save(buffer, format="PNG")
     try:
-        result = PluginTextGenerationClient(api_base=config.api_base, model=config.model, api_key=config.api_key).generate(
+        client = config.provider_config.client() if config.provider_config else PluginTextGenerationClient(
+            api_base=config.api_base, model=config.model, api_key=config.api_key)
+        result = client.generate(
             user_prompt="请只说出图片的主要颜色。", images=(GenerationImage(buffer.getvalue(), "image/png"),),
             timeout_seconds=VISION_TIMEOUT_SECONDS, max_tokens=512,
         )

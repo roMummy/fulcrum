@@ -1,0 +1,42 @@
+<form method="post" action="/tenant/ai-providers/save" class="form-grid ai-provider-inline" data-inline-connection data-version="{{ provider.version }}" data-ready="{{ 'true' if can_check else 'false' }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+  <input type="hidden" name="provider_id" value="{{ provider.id }}" />
+  <input type="hidden" name="revision" value="{{ provider.revision }}" />
+  <input type="hidden" name="name" value="{{ provider.name }}" />
+  <input type="hidden" name="inline" value="connection" />
+  <label class="full-row"><span>接口地址</span><input type="url" name="api_base" maxlength="255" required value="{{ provider.api_base }}" autocomplete="off" spellcheck="false" aria-describedby="provider-inline-error" /></label>
+  {% if provider.template_base %}
+    {% if provider.template.regions %}
+      <label><span>地区</span><select data-provider-region data-native-select><option value="">自定义</option>{% for region, address in provider.template.regions.items() %}<option value="{{ address }}"{% if provider.api_base == address %} selected{% endif %}>{{ region }}</option>{% endfor %}</select></label>
+    {% endif %}
+    <div class="form-actions-inline"><button class="btn btn-ghost btn-small" type="button" data-restore-address="{{ provider.template_base }}"{% if provider.api_base == provider.template_base or provider.api_base in provider.template.regions.values() %} hidden{% endif %}>恢复模板地址</button></div>
+  {% endif %}
+  <label><span>接口格式</span><select name="protocol" data-native-select>{% for key, label in protocols.items() %}<option value="{{ key }}"{% if provider.connection.protocol == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <div class="form-actions-inline"><button class="btn btn-secondary" type="button" data-protocol-trigger{% if not can_check %} disabled{% endif %}>检测协议</button><span class="section-meta" data-protocol-help{% if can_check %} hidden{% endif %}>先填密钥才能检测</span></div>
+  <div class="full-row" data-inline-key{% if provider.connection.auth_mode == 'none' %} hidden{% endif %}>
+    <label class="ai-provider-field"><span>API 密钥</span><input name="api_key" type="password" autocomplete="new-password" spellcheck="false" placeholder="输入密钥或 env:变量名" /></label>
+    <div class="form-actions-inline"><span class="section-meta" data-inline-key-status>{{ '已设置' if provider.key_configured else ('env:' ~ provider.key_env ~ ('' if provider.env_available else ' · 环境里没有这个变量')) if provider.key_env else '未设置' }}</span>
+      <button type="button" class="btn btn-ghost btn-small" data-inline-clear="clear_key"{% if not provider.key_configured and not provider.key_env %} hidden{% endif %}>清除密钥</button>
+    </div>
+  </div>
+  <label class="checkbox-field"><input name="enabled" type="checkbox" role="switch"{% if provider.enabled %} checked{% endif %} /><span>启用供应商</span></label>
+  <details class="full-row ai-provider-advanced" data-inline-advanced>
+    <summary>高级</summary>
+    <div class="form-grid">
+      <label><span>认证方式</span><select name="auth_mode" data-native-select>{% for value, label in [('protocol','按接口格式'),('bearer','Authorization Bearer'),('none','无需认证')] %}<option value="{{ value }}"{% if provider.connection.auth_mode == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label><span>代理</span><select name="proxy_mode" data-native-select>{% for value, label in [('app','跟随应用'),('system','跟随系统'),('direct','直连'),('custom','自定义')] %}<option value="{{ value }}"{% if provider.connection.proxy_mode == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label class="full-row" data-inline-proxy{% if provider.connection.proxy_mode != 'custom' %} hidden{% endif %}><span>自定义代理地址</span><input name="proxy_url" maxlength="255" value="{{ provider.connection.proxy_url }}" autocomplete="off" /></label>
+      <fieldset class="full-row ai-provider-headers">
+        <legend>供应商请求头</legend>
+        <div data-header-rows></div>
+        <input type="hidden" name="headers" />
+        <button type="button" class="btn btn-ghost btn-small" data-header-add>添加请求头</button>
+        <button type="button" class="btn btn-ghost btn-small" data-inline-clear="clear_headers"{% if not provider.headers_configured %} hidden{% endif %}>清除已保存的请求头</button>
+        <p class="section-meta" data-header-status>{{ provider.header_names|join('、') }}</p>
+      </fieldset>
+    </div>
+  </details>
+  <p id="provider-inline-error" class="full-row ai-provider-result" role="alert" data-state="error"></p>
+  <p class="full-row ai-provider-result" data-inline-feedback role="status"></p>
+  <div class="full-row" data-inline-protocol-results></div>
+</form>

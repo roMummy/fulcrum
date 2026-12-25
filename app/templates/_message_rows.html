@@ -25,6 +25,38 @@
   {% if view.source %}<div class="msg-articles-source">{{ view.source }}</div>{% endif %}
 </div>
 
+{% elif view.kind == 'group_invitation' %}
+{% set inv = view.invitation or {} %}
+{% set tone_class = 'chip-success' if inv.status_tone == 'success' else 'badge-info' if inv.status_tone == 'working' else 'badge-warning' if inv.status_tone == 'warning' else 'badge-error' if inv.status_tone == 'error' else 'chip-outline' %}
+{% set is_busy = inv.status in ('querying', 'accepting') %}
+{% set is_done = inv.status in ('joined', 'already_joined') %}
+{% set primary_title = inv.room_name or inv.card_title or '入群邀请' %}
+{% set fallback_reason = '原消息已超出手机缓存窗口（仅支持近期收到的私聊入群邀请）' if inv.error_code == 'MESSAGE_CONTEXT_NOT_FOUND' else '' %}
+{% set detail_reason = inv.error_message or fallback_reason or inv.restriction_code %}
+<div class="msg-card msg-inv-card" data-msg-inv-card data-invitation-id="{{ inv.id|default(0) }}">
+  <div class="msg-inv-head">
+    <span class="msg-inv-title-wrap">
+      <strong class="msg-inv-title">{{ primary_title }}</strong>
+      {% if inv.member_count is not none %}<span class="msg-inv-count">{{ inv.member_count }} 人</span>{% endif %}
+    </span>
+    <span class="chip {{ tone_class }}">{{ inv.status_label or inv.status or '待处理' }}</span>
+  </div>
+  {% if inv.card_desc and inv.card_desc != primary_title %}<p class="msg-inv-desc">{{ inv.card_desc }}</p>{% endif %}
+  {% if inv.warning %}<p class="msg-inv-warning">{{ inv.warning }}</p>{% endif %}
+  {% if detail_reason %}<p class="msg-inv-reason">{{ detail_reason }}</p>{% elif not is_busy and not is_done and not inv.can_accept and inv.disabled_reason %}<p class="msg-inv-reason">{{ inv.disabled_reason }}</p>{% endif %}
+  <div class="msg-inv-actions">
+    {% if is_busy %}
+    <button type="button" class="btn btn-small btn-secondary" disabled aria-busy="true"><span class="i i-clock" aria-hidden="true"></span><span>{{ '提交中…' if inv.status == 'accepting' else '查询中…' }}</span></button>
+    {% else %}
+      {% if inv.can_accept and inv.accept_url %}<button type="button" class="btn btn-small" data-msg-inv-action="accept" data-url="{{ inv.accept_url }}"><span class="i i-check" aria-hidden="true"></span><span>同意加入</span></button>{% endif %}
+      {% if inv.can_query and inv.query_url %}<button type="button" class="btn btn-small btn-secondary" data-msg-inv-action="query" data-url="{{ inv.query_url }}"><span class="i i-refresh" aria-hidden="true"></span><span>{{ '刷新状态' if inv.status in ('accepted', 'unknown', 'restricted', 'failed') else '查详情' }}</span></button>{% endif %}
+      {% if is_done %}<a class="btn btn-small btn-secondary" href="{{ inv.chatroom_url or ('/chatrooms?channel_id=' ~ inv.channel_id) }}"><span class="i i-users" aria-hidden="true"></span><span>查看群聊</span></a>{% endif %}
+    {% endif %}
+    {% if inv.inbox_url %}<a class="msg-inv-inbox-link" href="{{ inv.inbox_url }}">收件箱</a>{% endif %}
+  </div>
+  <div class="msg-inv-feedback" data-msg-inv-feedback hidden role="status" aria-live="polite"></div>
+</div>
+
 {% elif view.kind in ['link', 'mini_program', 'merged', 'notice'] %}
 {% if view.url %}<a class="msg-card" href="{{ view.url }}" target="_blank" rel="noopener noreferrer">{% else %}<div class="msg-card">{% endif %}
   {% if view.cover %}<img class="msg-card-cover" data-card-cover src="{{ view.cover }}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />{% else %}<span class="msg-card-icon" data-icon="{{ view.kind }}" aria-hidden="true"></span>{% endif %}

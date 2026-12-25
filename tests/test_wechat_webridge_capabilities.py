@@ -324,6 +324,68 @@ def test_claim_commands_plain_outbound_carries_command_name_and_args(tmp_path) -
     assert commands[0]["args"] == {"receiver": "r@chatroom", "content": "你好"}
 
 
+def test_claim_commands_plain_outbound_forwards_mentions_and_quote(tmp_path) -> None:
+    """抽奖公告等普通出站文本下发微桥时须保留 mention_user_list 与 quote_message_id，并过滤 notify@all。"""
+
+    from unittest.mock import patch
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.entities import TaskJob, WebridgeDeviceSample
+    from app.services.wechat_webridge import group_sync, invitation_sync, member_directory, official_accounts
+
+    service._last_poll_maintenance.clear()
+    engine = create_engine(f"sqlite:///{tmp_path / 'claim-mention.db'}")
+    TaskJob.__table__.create(engine)
+    WebridgeDeviceSample.__table__.create(engine)
+    db = sessionmaker(bind=engine, expire_on_commit=False)()
+    db.add_all([
+        TaskJob(
+            tenant_id=1, job_type=service.JOB_TYPE, status="pending", priority=100,
+            payload_json=json.dumps({
+                "channel_id": 2,
+                "payload": {
+                    "message_type": "text",
+                    "receiver_id": "r@chatroom",
+                    "external_id": "r@chatroom",
+                    "content": "中奖通知 {{mention:wxid_1}}",
+                    "mention_user_list": ["wxid_1"],
+                    "quote_message_id": "msg_99",
+                },
+            }),
+        ),
+        TaskJob(
+            tenant_id=1, job_type=service.JOB_TYPE, status="pending", priority=90,
+            payload_json=json.dumps({
+                "channel_id": 2,
+                "payload": {
+                    "message_type": "text",
+                    "receiver_id": "r@chatroom",
+                    "content": "普通消息",
+                    "mention_user_list": ["notify@all"],
+                },
+            }),
+        ),
+    ])
+    db.commit()
+    identity = {"device_id": "d1", "session_id": "s1", "account_id": "a1"}
+    channel = Channel(id=2, bot_id=1, tenant_id=1, name="微桥", channel_type="wechat_webridge",
+                      runtime_info_json=json.dumps({"webridge": identity}))
+
+    with patch.object(service, "_enqueue_device_status"), patch.object(service, "_enqueue_account_status"), patch.object(group_sync, "reconcile_if_due"), patch.object(member_directory, "retry_due"), patch.object(official_accounts, "request_sync"), patch.object(invitation_sync, "resume_channel"):
+        commands = service.claim_commands(db, channel, identity)
+
+    assert len(commands) == 2
+    assert commands[0]["args"] == {
+        "receiver": "r@chatroom",
+        "content": "中奖通知 {{mention:wxid_1}}",
+        "mention_user_list": ["wxid_1"],
+        "quote_message_id": "msg_99",
+    }
+    assert "mention_user_list" not in commands[1]["args"]
+
+
 def test_claim_commands_plain_outbound_supports_link_card(tmp_path) -> None:
     """统一出站队列下发的标准 link 卡片在微桥领取时必须转换为 send_link_card 命令。"""
 

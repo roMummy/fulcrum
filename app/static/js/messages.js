@@ -248,6 +248,161 @@
   });
   window.addEventListener("pagehide", function () { stopped = true; clearTimeout(pollTimer); });
   window.addEventListener("pageshow", function () { stopped = false; schedulePoll(); });
+
+  // 消息中心私聊入群邀请卡片：原位异步同意/查询，轮询操作状态并原地刷新该消息行，绝不跳离当前会话。
+  var invPolls = new Map();
+  function validInvitationActionUrl(raw) {
+    if (typeof raw !== "string" || !raw) return "";
+    try {
+      var parsed = new URL(raw, window.location.href);
+      if (parsed.origin !== window.location.origin || parsed.username || parsed.password || parsed.hash) return "";
+      if (!/^\/channels\/[1-9]\d*\/wechat-webridge\/invitations\/[1-9]\d*\/(accept|query)$/.test(parsed.pathname)) return "";
+      return parsed.pathname + parsed.search;
+    } catch (_error) { return ""; }
+  }
+  function validOperationStatusUrl(raw) {
+    if (typeof raw !== "string" || !raw) return "";
+    try {
+      var parsed = new URL(raw, window.location.href);
+      var ids = (parsed.searchParams.get("job_ids") || "").split(",");
+      if (parsed.origin !== window.location.origin || parsed.username || parsed.password || parsed.hash) return "";
+      if (!/^\/channels\/[1-9]\d*\/operations\/status$/.test(parsed.pathname)) return "";
+      if (ids.length > 200 || ids.some(function (id) { return !/^[1-9]\d{0,17}$/.test(id); })) return "";
+      return parsed.pathname + parsed.search;
+    } catch (_error) { return ""; }
+  }
+  function getInvitationCsrf() {
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    if (meta && meta.content) return meta.content;
+    var input = document.querySelector('#wechat-composer input[name="csrf_token"]');
+    return input ? input.value : "";
+  }
+  function setCardFeedback(rowId, text, isError) {
+    var row = body.querySelector('.wechat-message-row[data-id="' + Number(rowId) + '"]');
+    if (!row) return;
+    var slot = row.querySelector("[data-msg-inv-feedback]");
+    if (!slot) return;
+    slot.hidden = !text;
+    slot.textContent = text || "";
+    slot.classList.toggle("is-error", !!isError);
+  }
+  function stopInvitationPolls() {
+    invPolls.forEach(function (entry) {
+      if (entry.timer) clearTimeout(entry.timer);
+      if (entry.controller) entry.controller.abort();
+    });
+    invPolls.clear();
+  }
+  window.addEventListener("pagehide", stopInvitationPolls);
+  async function pollInvitationStatus(rowId, statusUrl) {
+    var existing = invPolls.get(rowId);
+    if (existing) {
+      if (existing.timer) clearTimeout(existing.timer);
+      if (existing.controller) existing.controller.abort();
+    }
+    var deadline = Date.now() + 180000;
+    var failures = 0;
+    var entry = { timer: null, controller: null };
+    invPolls.set(rowId, entry);
+    async function step() {
+      if (stopped || invPolls.get(rowId) !== entry) return;
+      if (Date.now() > deadline) {
+        invPolls.delete(rowId);
+        await loadNewer().catch(function () {});
+        setCardFeedback(rowId, "等待手机回报超时，请点击「刷新状态」核实", true);
+        return;
+      }
+      var controller = new AbortController();
+      entry.controller = controller;
+      var timeout = setTimeout(function () { controller.abort(); }, 15000);
+      try {
+        var response = await fetch(statusUrl, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: controller.signal });
+        var data = await response.json().catch(function () { return {}; });
+        if (!response.ok || !data || typeof data !== "object") {
+          var err = new Error(data.summary || data.notice || (typeof data.detail === "string" ? data.detail : "读取状态失败"));
+          err.terminal = [400, 401, 403, 404].indexOf(response.status) !== -1;
+          throw err;
+        }
+        failures = 0;
+        if (stopped || invPolls.get(rowId) !== entry) return;
+        if (data.done) {
+          invPolls.delete(rowId);
+          await loadNewer().catch(function () {});
+          if (data.failed || data.ok === false) {
+            setCardFeedback(rowId, data.summary || "操作未完成，请稍后重试", true);
+          }
+          return;
+        }
+        if (data.summary) setCardFeedback(rowId, data.summary, false);
+        entry.timer = setTimeout(step, 1500);
+      } catch (error) {
+        if (stopped || invPolls.get(rowId) !== entry) return;
+        if (error.terminal || ++failures >= 4) {
+          invPolls.delete(rowId);
+          await loadNewer().catch(function () {});
+          setCardFeedback(rowId, error.message || "读取操作状态失败，请刷新状态核实", true);
+          return;
+        }
+        entry.timer = setTimeout(step, 3000);
+      } finally {
+        clearTimeout(timeout);
+        if (entry.controller === controller) entry.controller = null;
+      }
+    }
+    entry.timer = setTimeout(step, 1500);
+  }
+  body.addEventListener("click", async function (event) {
+    var actionBtn = event.target.closest("[data-msg-inv-action]");
+    if (!actionBtn || actionBtn.disabled) return;
+    var card = actionBtn.closest("[data-msg-inv-card]");
+    var row = actionBtn.closest(".wechat-message-row");
+    if (!card || !row) return;
+    var kind = actionBtn.dataset.msgInvAction;
+    var actionUrl = validInvitationActionUrl(actionBtn.dataset.url || "");
+    if (!actionUrl || (kind !== "accept" && kind !== "query")) return;
+    event.preventDefault();
+    var rowId = row.dataset.id;
+    var buttons = Array.from(card.querySelectorAll("[data-msg-inv-action]"));
+    var snapshots = buttons.map(function (btn) { return { btn: btn, html: btn.innerHTML, disabled: btn.disabled }; });
+    buttons.forEach(function (btn) { btn.disabled = true; });
+    actionBtn.setAttribute("aria-busy", "true");
+    actionBtn.textContent = kind === "accept" ? "提交中…" : "查询中…";
+    setCardFeedback(rowId, kind === "accept" ? "正在向手机提交同意请求…" : "正在向手机查询最新详情…", false);
+    try {
+      var csrf = getInvitationCsrf();
+      var response = await fetch(actionUrl, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { Accept: "application/json", "X-Requested-With": "fetch", "X-CSRF-Token": csrf },
+      });
+      var data = await response.json().catch(function () { return {}; });
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.summary || data.notice || (typeof data.detail === "string" ? data.detail : "操作失败，请稍后重试"));
+      }
+      await loadNewer().catch(function () {});
+      var nextStatusUrl = validOperationStatusUrl(data.status_url || "");
+      if (data.done) {
+        if (data.failed || data.ok === false) {
+          setCardFeedback(rowId, data.summary || "操作未完成，请稍后重试", true);
+        }
+      } else if (nextStatusUrl) {
+        setCardFeedback(rowId, data.summary || (kind === "accept" ? "已提交，等待手机回报…" : "正在查询，等待手机回报…"), false);
+        pollInvitationStatus(rowId, nextStatusUrl);
+      }
+    } catch (error) {
+      snapshots.forEach(function (snap) {
+        if (snap.btn.isConnected) {
+          snap.btn.disabled = snap.disabled;
+          snap.btn.innerHTML = snap.html;
+          snap.btn.removeAttribute("aria-busy");
+        }
+      });
+      await loadNewer().catch(function () {});
+      setCardFeedback(rowId, error.message || "操作失败，请稍后重试", true);
+    }
+  });
+
   toBottom();
   fillIfShort();
   schedulePoll();

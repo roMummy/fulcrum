@@ -361,3 +361,313 @@ def test_queued_manual_and_scheduled_replies_use_current_group_policy(env, isola
     assert revoke.CONFIG_KEY not in json.loads(message.raw_request_json)
     isolated_queue.clear()  # 重启允许丢弃，数据库记录不会重建计时任务。
     assert isolated_queue.take_due(now=time.monotonic() + 1000) == []
+
+
+def test_error_reply_auto_revoke_policy_defaults_validation_and_merge(monkeypatch):
+    from app.core.settings import settings
+
+    assert settings.error_reply_auto_revoke_enabled is True
+    assert settings.error_reply_auto_revoke_min_seconds == 20
+    assert settings.error_reply_auto_revoke_max_seconds == 30
+    assert revoke.error_reply_auto_revoke_policy() == {"enabled": True, "min_seconds": 20, "max_seconds": 30}
+
+    # 无效全局配置复用 1~110 秒与区间校验。
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_min_seconds", 40)
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_max_seconds", 30)
+    with pytest.raises(ValueError):
+        revoke.error_reply_auto_revoke_policy()
+
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_min_seconds", 20)
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_max_seconds", 30)
+
+    # 非异常回复不受全局异常撤回影响。
+    assert revoke.merge_auto_revoke_policy(None, is_error_reply=False) == revoke.DEFAULT_POLICY
+    assert revoke.merge_auto_revoke_policy(POLICY, is_error_reply=False) == POLICY
+
+    # 仅异常策略开启 -> 20~30；两者同时开启 -> 各取更短区间。
+    assert revoke.merge_auto_revoke_policy({"enabled": False, "min_seconds": 60, "max_seconds": 80}, is_error_reply=True) == {
+        "enabled": True, "min_seconds": 20, "max_seconds": 30,
+    }
+    assert revoke.merge_auto_revoke_policy({"enabled": True, "min_seconds": 60, "max_seconds": 80}, is_error_reply=True) == {
+        "enabled": True, "min_seconds": 20, "max_seconds": 30,
+    }
+    assert revoke.merge_auto_revoke_policy({"enabled": True, "min_seconds": 5, "max_seconds": 10}, is_error_reply=True) == {
+        "enabled": True, "min_seconds": 5, "max_seconds": 10,
+    }
+    assert revoke.merge_auto_revoke_policy({"enabled": True, "min_seconds": 5, "max_seconds": 60}, is_error_reply=True) == {
+        "enabled": True, "min_seconds": 5, "max_seconds": 30,
+    }
+
+    # 全局异常开关关闭后退回插件自身策略。
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_enabled", False)
+    assert revoke.merge_auto_revoke_policy({"enabled": False, "min_seconds": 60, "max_seconds": 80}, is_error_reply=True) == {
+        "enabled": False, "min_seconds": 60, "max_seconds": 80,
+    }
+    assert revoke.merge_auto_revoke_policy(POLICY, is_error_reply=True) == POLICY
+
+
+def test_webridge_error_reply_auto_revoke_merges_and_respects_toggle(env, isolated_queue, monkeypatch):
+    from app.core.settings import settings
+
+    db, channel, conversation = env
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_enabled", True)
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_min_seconds", 20)
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_max_seconds", 30)
+
+    def dispatch(policy, *, is_error_reply: bool, text: str = "回复"):
+        ctx = SimpleNamespace(
+            plugin_code="douyin_parser", conversation_id=conversation.id,
+            conversation_external_id=conversation.external_id, chat_type=conversation.chat_type,
+            normalized_event={}, channel_type=channel.channel_type, message_type="text",
+            binding_config={revoke.CONFIG_KEY: policy}, sender_id="wxid_a",
+        )
+        res = plugin_directory._dispatch_auto_outbound_messages(
+            db, SimpleNamespace(channel_id=channel.id), ctx, {"reply_text": text},
+            is_error_reply=is_error_reply,
+        )[0]
+        assert res["ok"], res
+        return res["message_id"]
+
+    # 正常回复且插件未开撤回 -> 不入撤回队列。
+    dispatch({"enabled": False, "min_seconds": 60, "max_seconds": 80}, is_error_reply=False, text="正常")
+    assert len(isolated_queue) == 0
+
+    # 异常回复且插件未开撤回 -> 按全局 20~30 秒入队。
+    err_msg_id = dispatch({"enabled": False, "min_seconds": 60, "max_seconds": 80}, is_error_reply=True, text="参数错误")
+    item = isolated_queue._items[(int(channel.tenant_id), int(err_msg_id))]
+    assert (item.min_seconds, item.max_seconds) == (20, 30)
+
+    # 插件全量撤回 60~80 与全局 20~30 同时命中 -> 取更短区间 20~30。
+    merged_msg_id = dispatch(POLICY, is_error_reply=True, text="异常合并")
+    merged_item = isolated_queue._items[(int(channel.tenant_id), int(merged_msg_id))]
+    assert (merged_item.min_seconds, merged_item.max_seconds) == (20, 30)
+
+    # 关闭全局开关 -> 异常回复不再触发撤回。
+    isolated_queue.clear()
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_enabled", False)
+    dispatch({"enabled": False, "min_seconds": 60, "max_seconds": 80}, is_error_reply=True, text="关闭后不撤")
+    assert len(isolated_queue) == 0
+
+    # 不支持撤回的渠道（如 telegram）静默跳过。
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_enabled", True)
+    channel.channel_type = conversation.channel_type = "telegram"
+    db.commit()
+    res = plugin_directory._dispatch_auto_outbound_messages(
+        db,
+        SimpleNamespace(channel_id=channel.id),
+        SimpleNamespace(
+            plugin_code="douyin_parser", conversation_id=conversation.id,
+            conversation_external_id=conversation.external_id, chat_type=conversation.chat_type,
+            normalized_event={}, channel_type="telegram", message_type="text",
+            binding_config={}, sender_id="wxid_a",
+        ),
+        {"reply_text": "不支持撤回渠道报错"},
+        is_error_reply=True,
+    )
+    assert res[0]["ok"] and len(isolated_queue) == 0
+
+
+def test_async_outbound_queue_error_reply_merges_at_send_time_and_isolates_normal(env, isolated_queue, monkeypatch):
+    from app.core.settings import settings
+    from app.models.entities import BotPlugin
+    from app.services.async_workers import _process_outbound_dispatch_job
+    from app.services.task_queue import parse_job_payload
+
+    db, channel, conversation = env
+    channel.channel_type = conversation.channel_type = "wechat_gugatool"
+    channel.runtime_info_json = json.dumps({"guga_agent": {
+        "device_id": "g1", "session_id": "s1", "account_id": "wxid_bot",
+    }})
+    binding = db.scalar(select(BotPlugin))
+    binding.config_json = json.dumps({revoke.CONFIG_KEY: POLICY})
+    db.commit()
+
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_enabled", True)
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_min_seconds", 20)
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_max_seconds", 30)
+
+    def enqueue_and_check(plugin_code: str, *, is_error_reply: bool, text: str):
+        ctx = SimpleNamespace(
+            plugin_code=plugin_code, conversation_id=conversation.id,
+            conversation_external_id=conversation.external_id, chat_type=conversation.chat_type,
+            normalized_event={}, channel_type="wechat_gugatool", message_type="text",
+            binding_config={}, sender_id="wxid_a",
+        )
+        res = plugin_directory._dispatch_auto_outbound_messages(
+            db, SimpleNamespace(channel_id=channel.id), ctx, {"reply_text": text},
+            is_error_reply=is_error_reply,
+        )[0]
+        job = db.get(TaskJob, int(res["job_id"]))
+        job_payload = parse_job_payload(job)
+        assert "auto_revoke" not in job_payload  # 不把策略写死进队列载荷。
+        assert bool(job_payload.get("is_error_reply")) is is_error_reply
+        return job, job_payload
+
+    # 1) 插件全量 60~80 + 全局异常 20~30 -> 出站 worker 发送时实时取更短 20~30。
+    err_job, err_payload = enqueue_and_check("douyin_parser", is_error_reply=True, text="解析失败")
+    err_out = _process_outbound_dispatch_job(db, err_job, err_payload)
+    assert err_out["adapter_result"]["ok"]
+    err_item = isolated_queue._items[(int(channel.tenant_id), int(err_out["message_id"]))]
+    assert (err_item.min_seconds, err_item.max_seconds) == (20, 30)
+
+    # 2) AI 报错（无 BotPlugin 绑定）入队后，发送前关闭全局开关 -> 不撤回；开启 -> 20~30。
+    ai_err_job, ai_err_payload = enqueue_and_check("ai_dispatch", is_error_reply=True, text="AI 报错")
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_enabled", False)
+    ai_err_out_off = _process_outbound_dispatch_job(db, ai_err_job, ai_err_payload)
+    assert (int(channel.tenant_id), int(ai_err_out_off["message_id"])) not in isolated_queue._items
+
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_enabled", True)
+    ai_err_job2, ai_err_payload2 = enqueue_and_check("ai_dispatch", is_error_reply=True, text="AI 报错2")
+    ai_err_out_on = _process_outbound_dispatch_job(db, ai_err_job2, ai_err_payload2)
+    ai_err_item = isolated_queue._items[(int(channel.tenant_id), int(ai_err_out_on["message_id"]))]
+    assert (ai_err_item.min_seconds, ai_err_item.max_seconds) == (20, 30)
+
+    # 3) AI 正常回复 -> 不撤回。
+    ai_ok_job, ai_ok_payload = enqueue_and_check("ai_dispatch", is_error_reply=False, text="AI 正常回复")
+    ai_ok_out = _process_outbound_dispatch_job(db, ai_ok_job, ai_ok_payload)
+    assert (int(channel.tenant_id), int(ai_ok_out["message_id"])) not in isolated_queue._items
+
+
+def test_plugin_execution_and_ai_and_group_feature_mark_only_errors_for_revoke(env, isolated_queue, monkeypatch):
+    from app.core.settings import settings
+    from app.models.entities import BotPlugin, Chatroom
+    from app.services import ai_dispatch, ai_drawing_jobs, ai_intent_worker
+    from app.services.group_features.dispatch import dispatch_group_features
+    from app.services.group_features.store import save_state
+    from app.services.plugin_runtime.contracts import PluginExecutionResult
+
+    db, channel, conversation = env
+    conversation.chat_type = "group"
+    db.commit()
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_enabled", True)
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_min_seconds", 20)
+    monkeypatch.setattr(settings, "error_reply_auto_revoke_max_seconds", 30)
+
+    # A) handle_event & execute_message: ok=False 标记异常撤回，ok=True 不标记。
+    binding = db.scalar(select(BotPlugin))
+    candidate = plugin_directory.PluginDispatchCandidate(
+        binding_id=binding.id, plugin_id=binding.plugin_id, plugin_code="douyin_parser",
+        plugin_type="message", priority=10, consume_policy="stop", timeout_ms=5000, entrypoint_name="plugin.py",
+    )
+    static_ctx = plugin_directory.PluginDispatchContext(
+        tenant_id=channel.tenant_id, bot_id=channel.bot_id, channel_id=channel.id,
+        channel_type=channel.channel_type, chat_type="group", message_type="text",
+        conversation_external_id=conversation.external_id,
+    )
+    monkeypatch.setattr(plugin_directory, "_start_channel_typing_indicator", lambda *a, **kw: None)
+    monkeypatch.setattr("app.services.plugin_runtime.registry.get_plugin_runtime_definition", lambda _code: None)
+
+    handler_results = iter([
+        {"ok": False, "status": "error", "message": "err", "output": {"reply_text": "插件目录报错"}},
+        {"ok": True, "status": "completed", "message": "ok", "output": {"reply_text": "插件目录正常"}},
+    ])
+    monkeypatch.setattr(plugin_directory, "load_directory_plugin", lambda _code: SimpleNamespace(
+        supports_handler=True,
+        instance=SimpleNamespace(handle_event=lambda _ctx: next(handler_results)),
+    ))
+    exec_err = plugin_directory._execute_candidate(
+        db, static_ctx, candidate, binding, {}, raw_event_id=None,
+        conversation_id=conversation.id, message_id=None, command_name=None, matched_keyword=None,
+    )
+    exec_ok = plugin_directory._execute_candidate(
+        db, static_ctx, candidate, binding, {}, raw_event_id=None,
+        conversation_id=conversation.id, message_id=None, command_name=None, matched_keyword=None,
+    )
+    assert len(isolated_queue) == 1
+    assert (int(channel.tenant_id), int(exec_err.debug["auto_outbound"][0]["message_id"])) in isolated_queue._items
+    assert (int(channel.tenant_id), int(exec_ok.debug["auto_outbound"][0]["message_id"])) not in isolated_queue._items
+
+    isolated_queue.clear()
+    monkeypatch.setattr(plugin_directory, "load_directory_plugin", lambda _code: None)
+    monkeypatch.setattr("app.services.plugin_runtime.registry.get_plugin_runtime_definition", lambda _code: SimpleNamespace(supports_execution=True))
+    runtime_results = iter([
+        PluginExecutionResult(ok=False, status="error", message="fail", output={"reply_text": "运行时报错"}),
+        PluginExecutionResult(ok=True, status="completed", message="ok", output={"reply_text": "运行时正常"}),
+    ])
+    monkeypatch.setattr("app.services.plugin_runtime.service.execute_binding_message_action", lambda *a, **kw: next(runtime_results))
+    rt_err = plugin_directory._execute_candidate(
+        db, static_ctx, candidate, binding, {}, raw_event_id=None,
+        conversation_id=conversation.id, message_id=None, command_name=None, matched_keyword=None,
+    )
+    rt_ok = plugin_directory._execute_candidate(
+        db, static_ctx, candidate, binding, {}, raw_event_id=None,
+        conversation_id=conversation.id, message_id=None, command_name=None, matched_keyword=None,
+    )
+    assert len(isolated_queue) == 1
+    assert (int(channel.tenant_id), int(rt_err.debug["auto_outbound"][0]["message_id"])) in isolated_queue._items
+    assert (int(channel.tenant_id), int(rt_ok.debug["auto_outbound"][0]["message_id"])) not in isolated_queue._items
+
+    # B) AI intent worker: status == "error" 撤回，chatted/asked 不撤回。
+    isolated_queue.clear()
+    monkeypatch.setattr(ai_dispatch, "record_decision", lambda *a, **kw: None)
+    ai_event = {
+        "conversation": {"chat_type": "group", "external_id": conversation.external_id},
+        "message": {"message_type": "text", "content": "hi", "sender_id": "wxid_u"},
+    }
+    ai_payload = {"channel_id": channel.id, "conversation_id": conversation.id, "normalized_event": ai_event}
+    ai_intent_worker._deliver(db, ai_payload, ai_dispatch.AiIntent(status="error", reason="boom"), chat_reply="模型错误")
+    assert len(isolated_queue) == 1
+    ai_intent_worker._deliver(db, ai_payload, ai_dispatch.AiIntent(status="chatted", reason="ok"), chat_reply="正常聊天")
+    ai_intent_worker._deliver(db, ai_payload, ai_dispatch.AiIntent(status="asked", question="要查哪个城市？"))
+    assert len(isolated_queue) == 1  # 仅 error 那条入撤回队列，用户入站消息也不在其中。
+
+    # C) AI drawing jobs: error 非空进入撤回队列，正常生图不进入。
+    isolated_queue.clear()
+    user_msg = Message(
+        tenant_id=channel.tenant_id, conversation_id=conversation.id, direction="in",
+        sender_id="wxid_u", content="画一只猫", message_type="text", status="received", external_status="received",
+    )
+    db.add(user_msg)
+    db.commit()
+    draw_job = TaskJob(tenant_id=channel.tenant_id, job_type="ai_intent", status="running", payload_json="{}")
+    db.add(draw_job)
+    db.commit()
+    draw_event = {
+        "conversation": {"chat_type": "group", "external_id": conversation.external_id},
+        "message": {"message_type": "text", "content": "画一只猫", "sender_id": "wxid_u"},
+    }
+    draw_payload = {
+        "channel_id": channel.id, "conversation_id": conversation.id,
+        "message_id": user_msg.id, "normalized_event": draw_event,
+    }
+    from app.core.db import TenantSessionLocal
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _reuse_session():
+        yield db
+
+    monkeypatch.setattr(ai_drawing_jobs, "tenant_session", lambda _sf: _reuse_session())
+    monkeypatch.setattr(ai_drawing_jobs, "_resolution", lambda *a: SimpleNamespace(
+        chat_enabled=True, image_config=SimpleNamespace(model="img"), setting=SimpleNamespace(image_daily_limit=10),
+    ))
+    monkeypatch.setattr(ai_drawing_jobs, "_owned_message", lambda _db, _p: (channel, conversation, user_msg))
+    drawing_err = ai_drawing_jobs.DrawingInput(
+        request=SimpleNamespace(mode="generate", prompt="猫"),
+        config=None,
+        error="今日绘图次数已用完",
+    )
+    ai_drawing_jobs.execute(draw_job.id, draw_payload, drawing_err, session_factory=TenantSessionLocal)
+    assert len(isolated_queue) == 1
+    assert (int(channel.tenant_id), int(user_msg.id)) not in isolated_queue._items
+
+    # D) 群功能 inactive_rank: 非法参数报错撤回，正常排行不撤回。
+    isolated_queue.clear()
+    room = Chatroom(
+        tenant_id=channel.tenant_id, bot_id=channel.bot_id, channel_id=channel.id,
+        external_id=conversation.external_id, name="测试群", is_active=True, management_status="enabled",
+    )
+    db.add(room)
+    db.flush()
+    save_state(room, "inactive_rank", enabled=True, config={"default_days": 30, "default_limit": 10})
+    db.commit()
+    dispatch_group_features(db, channel, {
+        "conversation": {"chat_type": "group", "external_id": conversation.external_id},
+        "message": {"message_type": "text", "content": "潜水排行 abc", "sender_id": "wxid_u"},
+    }, conversation_id=conversation.id)
+    assert len(isolated_queue) == 1
+    dispatch_group_features(db, channel, {
+        "conversation": {"chat_type": "group", "external_id": conversation.external_id},
+        "message": {"message_type": "text", "content": "潜水排行", "sender_id": "wxid_u"},
+    }, conversation_id=conversation.id)
+    assert len(isolated_queue) == 1

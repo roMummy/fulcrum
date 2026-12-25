@@ -109,6 +109,42 @@ def binding_auto_revoke_policy(db: Session, binding: BotPlugin, channel: Channel
     return auto_revoke_policy(config)
 
 
+def error_reply_auto_revoke_policy() -> dict[str, Any]:
+    """解析全局异常回复自动撤回策略，复用公共开关与 1~110 秒区间校验。"""
+
+    from app.core.settings import settings
+
+    return auto_revoke_policy({
+        CONFIG_KEY: {
+            "enabled": settings.error_reply_auto_revoke_enabled,
+            "min_seconds": settings.error_reply_auto_revoke_min_seconds,
+            "max_seconds": settings.error_reply_auto_revoke_max_seconds,
+        }
+    })
+
+
+def merge_auto_revoke_policy(
+    base_policy: Mapping[str, Any] | None = None,
+    *,
+    is_error_reply: bool = False,
+) -> dict[str, Any]:
+    """合并插件全量撤回策略与全局异常撤回策略；同时开启时取更短延迟区间。"""
+
+    normalized_base = auto_revoke_policy({CONFIG_KEY: dict(base_policy)}) if base_policy is not None else dict(DEFAULT_POLICY)
+    if not is_error_reply:
+        return normalized_base
+    error_policy = error_reply_auto_revoke_policy()
+    if not error_policy["enabled"]:
+        return normalized_base
+    if not normalized_base["enabled"]:
+        return error_policy
+    return {
+        "enabled": True,
+        "min_seconds": min(int(normalized_base["min_seconds"]), int(error_policy["min_seconds"])),
+        "max_seconds": min(int(normalized_base["max_seconds"]), int(error_policy["max_seconds"])),
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class PendingRevoke:
     """不持有 ORM/Session 和消息正文；token 让旧堆项失效而无需线性删除。"""

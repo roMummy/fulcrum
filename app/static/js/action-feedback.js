@@ -121,11 +121,28 @@
       if (controller === activeController) controller = null;
     }
   }
+  function pageWantsRefreshOnError() {
+    return forms.some((form) => form.dataset.refreshOnError === '1');
+  }
+  function redirectWithRecord(url, summaryText, record) {
+    if (record.status_url) {
+      url.searchParams.set('action_status', record.status_url);
+      url.searchParams.set('action_label', record.label);
+      url.searchParams.set('action_refreshed', '1');
+    } else {
+      url.searchParams.set('notice', summaryText);
+      url.searchParams.set('tone', 'danger');
+    }
+    window.location.replace(url.href);
+  }
   function complete(body, record) {
     render(body, record.label);
+    const shouldRefresh = (Number(body.successful) > 0
+      || (Boolean(record.refreshOnError) && Number(body.failed) > 0 && Boolean(record.status_url)))
+      && record.refresh !== false && body.refresh !== false && !record.refreshed;
     const updated = {...record, result: body, refreshed: true};
     save(updated);
-    if (Number(body.successful) > 0 && record.refresh !== false && body.refresh !== false && !record.refreshed) {
+    if (shouldRefresh) {
       // 任务标识放入网址作为存储被禁用时的后备；refreshed 必须在导航前写入，防止循环刷新。
       const url = cleanUrl();
       if (record.status_url) {
@@ -173,7 +190,17 @@
       monitor.hidden = false;
       await follow(record, token);
     } catch (error) {
-      if (!leaving && token === run) showError(error.message);
+      if (!leaving && token === run) {
+        if (record.refreshOnError && record.status_url && !record.refreshed) {
+          const message = error.message || '操作未完成，请稍后重试。';
+          const errorBody = {ok: false, done: true, successful: 0, failed: 1, summary: message, jobs: []};
+          save({...record, result: errorBody, refreshed: true});
+          showError(message);
+          redirectWithRecord(cleanUrl(), message, record);
+        } else {
+          showError(error.message);
+        }
+      }
     } finally {
       if (token === run) setBusy(false);
     }
@@ -186,7 +213,7 @@
     const payload = new FormData(form);
     if (event.submitter?.name) payload.append(event.submitter.name, event.submitter.value);
     const csrf = payload.get('csrf_token') || document.querySelector('meta[name="csrf-token"]')?.content || '';
-    const record = {label, refreshed: false, refresh: true, created_at: Date.now()};
+    const record = {label, refreshed: false, refresh: true, refreshOnError: form.dataset.refreshOnError === '1', created_at: Date.now()};
     clearSaved();
     setBusy(true, form);
     render({done: false, summary: `正在${label}…`, jobs: []}, label);
@@ -204,7 +231,17 @@
         await follow(record, token);
       }
     } catch (error) {
-      if (!leaving && token === run) showError(error.message || '操作未完成，请稍后重试。');
+      if (!leaving && token === run) {
+        const message = error.message || '操作未完成，请稍后重试。';
+        if (record.refreshOnError && record.status_url && !record.refreshed) {
+          const errorBody = {ok: false, done: true, successful: 0, failed: 1, summary: message, jobs: []};
+          save({...record, result: errorBody, refreshed: true});
+          showError(message);
+          redirectWithRecord(cleanUrl(), message, record);
+        } else {
+          showError(message);
+        }
+      }
     } finally {
       if (token === run) setBusy(false);
     }
@@ -217,13 +254,21 @@
   });
   function restore() {
     const url = new URL(window.location.href);
+    let savedRecord = null;
+    try { savedRecord = JSON.parse(sessionStorage.getItem(storageKey) || 'null'); } catch (_) { /* 无存储仍支持本页操作。 */ }
     let record;
     if (url.searchParams.has('operation_jobs') || url.searchParams.has('operation_channel')) {
-      record = {status_url: `/channels/${url.searchParams.get('operation_channel')}/operations/status?job_ids=${url.searchParams.get('operation_jobs')}`, label: '操作', refreshed: false, created_at: Date.now()};
+      record = {status_url: `/channels/${url.searchParams.get('operation_channel')}/operations/status?job_ids=${url.searchParams.get('operation_jobs')}`, label: '操作', refreshed: false, refreshOnError: pageWantsRefreshOnError(), created_at: Date.now()};
     } else if (url.searchParams.has('action_status')) {
-      record = {status_url: url.searchParams.get('action_status'), label: (url.searchParams.get('action_label') || '操作').slice(0, 100), refreshed: url.searchParams.get('action_refreshed') === '1', created_at: Date.now()};
+      const actionStatus = url.searchParams.get('action_status');
+      const actionRefreshed = url.searchParams.get('action_refreshed') === '1';
+      if (actionRefreshed && savedRecord && savedRecord.result?.done && savedRecord.status_url === actionStatus) {
+        record = savedRecord;
+      } else {
+        record = {status_url: actionStatus, label: (url.searchParams.get('action_label') || '操作').slice(0, 100), refreshed: actionRefreshed, refreshOnError: pageWantsRefreshOnError(), created_at: Date.now()};
+      }
     } else {
-      try { record = JSON.parse(sessionStorage.getItem(storageKey) || 'null'); } catch (_) { /* 无存储仍支持本页操作。 */ }
+      record = savedRecord;
     }
     if (record && Date.now() - Number(record.created_at) < 30 * 60 * 1000) {
       if (record.result?.done) { render(record.result, record.label); window.history.replaceState(null, '', cleanUrl()); }

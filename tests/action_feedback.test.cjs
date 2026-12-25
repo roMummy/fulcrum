@@ -21,7 +21,9 @@ function openPage(replies, options = {}) {
   const monitor = Object.assign(element(), {querySelector(name) { return parts[name]; }});
   const forms = [1, 2].map((id) => {
     const button = Object.assign(element(), {tagName: 'BUTTON', type: 'submit', textContent: `同步 ${id}`});
-    return Object.assign(element(), {action: `http://localhost/channels/3/sync-${id}`, dataset: {actionLabel: `同步 ${id}`}, fields: [['csrf_token', 'test-token']], button, elements: [button],
+    const dataset = {actionLabel: `同步 ${id}`};
+    if (options.refreshOnError) dataset.refreshOnError = '1';
+    return Object.assign(element(), {action: `http://localhost/channels/3/sync-${id}`, dataset, fields: [['csrf_token', 'test-token']], button, elements: [button],
       querySelectorAll() { return [button]; }, contains(node) { return node === button; }});
   });
   const result = {requests: [], redirects: [], events: {}, storage: options.storage || new Map()};
@@ -121,6 +123,43 @@ async function main() {
   await submission;
   assert.equal(leaving.result.requests.length, 2);
   assert.equal(leaving.result.redirects.length, 0);
+
+  // data-refresh-on-error="1"：已入队异步任务终态失败时仅刷新一次，刷新后恢复错误条且防死循环。
+  const failedDone = {ok: true, done: true, successful: 0, failed: 1, jobs: [{id: 5, channel_name: '账号', state: 'failed', message: '邀请已过期', elapsed_seconds: 3}], summary: '同意入群失败：邀请已过期'};
+  const refreshOnErr = openPage([pending, failedDone], {refreshOnError: true});
+  await refreshOnErr.submit();
+  assert.equal(refreshOnErr.result.requests.length, 2);
+  assert.equal(refreshOnErr.result.redirects.length, 1);
+  assert.equal(refreshOnErr.monitor.dataset.state, 'error');
+  const reloadedErr = openPage([], {refreshOnError: true, storage: refreshOnErr.result.storage, href: refreshOnErr.result.redirects[0]});
+  assert.equal(reloadedErr.monitor.dataset.state, 'error');
+  assert.equal(reloadedErr.parts['[data-action-summary]'].textContent, '同意入群失败：邀请已过期');
+  assert.equal(reloadedErr.result.requests.length, 0);
+  assert.equal(reloadedErr.result.redirects.length, 0);
+
+  // data-refresh-on-error="1"：无存储降级时通过 action_refreshed=1 防止二次刷新循环。
+  const noStoreErr = openPage([pending, failedDone], {refreshOnError: true, storageFails: true});
+  await noStoreErr.submit();
+  assert.equal(noStoreErr.result.redirects.length, 1);
+  const noStoreReloaded = openPage([failedDone], {refreshOnError: true, storageFails: true, href: noStoreErr.result.redirects[0]});
+  await settle();
+  assert.equal(noStoreReloaded.monitor.dataset.state, 'error');
+  assert.equal(noStoreReloaded.result.redirects.length, 0);
+
+  // data-refresh-on-error="1"：提交直接返回 400（未入队、无 status_url）时不刷新。
+  const immediateErr = openPage([{ok: false, done: true, failed: 1, summary: '手机暂时离线', httpStatus: 400}], {refreshOnError: true});
+  await immediateErr.submit();
+  assert.equal(immediateErr.monitor.dataset.state, 'error');
+  assert.equal(immediateErr.result.redirects.length, 0);
+
+  // data-refresh-on-error="1"：轮询连续失败进入 catch 时同样仅刷新一次并保留错误提示。
+  const pollTimeoutErr = openPage([pending, new Error('net1'), new Error('net2'), new Error('net3'), new Error('net4')], {refreshOnError: true});
+  await pollTimeoutErr.submit();
+  assert.equal(pollTimeoutErr.result.redirects.length, 1);
+  const pollReloaded = openPage([], {refreshOnError: true, storage: pollTimeoutErr.result.storage, href: pollTimeoutErr.result.redirects[0]});
+  assert.equal(pollReloaded.monitor.dataset.state, 'error');
+  assert.equal(pollReloaded.result.redirects.length, 0);
+
   process.stdout.write('action feedback: passed\n');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

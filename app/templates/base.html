@@ -17,7 +17,7 @@
   <meta name="csrf-token" content="{{ csrf_token|default('', true) }}" />
   <title>{{ page_title }} - Fulcrum</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/css/style.css?v=20261201e" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261225b" />
   <link rel="stylesheet" href="/static/css/icons.css?v=20261201b" />
   <link rel="stylesheet" href="/static/css/directory-sync.css" />
 </head>
@@ -131,7 +131,7 @@
       {% if section_nav_items %}
       <nav class="section-tabs" aria-label="当前模块入口">
         {% for item in section_nav_items %}
-        <a class="section-tab{% if item.active %} active{% endif %}" href="{{ item.href }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}</a>
+        <a class="section-tab{% if item.active %} active{% endif %}" href="{{ item.href }}"{% if item.active %} aria-current="page"{% endif %}><span>{{ item.label }}</span>{% if item.badge|default(0) > 0 %}<span class="btn-count-badge" aria-label="待处理 {{ item.badge }} 条">{{ item.badge }}</span>{% endif %}</a>
         {% endfor %}
       </nav>
       {% endif %}
@@ -295,7 +295,7 @@
   <script src="/static/js/dialog.js" defer></script>
   {# 统一提示条 appToast,以及"开关点击即保存"(data-autosave-*)。 #}
   <script src="/static/js/toast.js" defer></script>
-  <script src="/static/js/action-feedback.js" defer></script>
+  <script src="/static/js/action-feedback.js?v=20261225b" defer></script>
   <script src="/static/js/switches.js" defer></script>
   {# 图片/视频放大查看器 appLightbox,消息中心和朋友圈共用。 #}
   <script src="/static/js/lightbox.js" defer></script>

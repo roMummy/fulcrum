@@ -12,8 +12,9 @@ from app.core.time import ensure_shanghai_datetime, format_shanghai_time, now_sh
 from app.services import message_view
 from app.services.channel_labels import get_channel_type_label
 from app.web.auth_common import TENANT_CSRF_COOKIE, TENANT_LOGOUT_PATH, TENANT_PASSWORD_PATH
+from app.web.shared.access import get_session
 from app.web.shared.urls import build_context_href, build_module_links, current_path_with_query, safe_return_to
-from app.web.tenant_navigation import build_tenant_navigation
+from app.web.tenant_navigation import _is_active, build_tenant_navigation
 
 
 templates = Jinja2Templates(directory="app/templates")
@@ -60,9 +61,31 @@ def render(request: Request, template: str, **context):
     notice_tone = context.get("notice_tone") or request.query_params.get("tone", "")
     if not notice_tone:
         notice_tone = "danger" if response_status >= 400 else infer_notice_tone(notice)
-    navigation_context = build_tenant_navigation(request.url.path)
+    current_user = getattr(request.state, "current_user", None)
+    show_group_invitations = False
+    pending_group_invitations = 0
+    if _is_active(request.url.path, ("/chatrooms",)) and getattr(current_user, "tenant_id", None):
+        if "has_webridge_channels" in context and "pending_group_invitations" in context:
+            show_group_invitations = bool(context.get("has_webridge_channels"))
+            pending_group_invitations = int(context.get("pending_group_invitations") or 0)
+        else:
+            from app.services.wechat_webridge import group_invitations as webridge_group_invitations
+
+            with get_session() as db:
+                tenant_id = int(current_user.tenant_id)
+                show_group_invitations = webridge_group_invitations.has_webridge_channels(db, tenant_id)
+                pending_group_invitations = (
+                    webridge_group_invitations.pending_invitation_count(db, tenant_id)
+                    if show_group_invitations
+                    else 0
+                )
+    navigation_context = build_tenant_navigation(
+        request.url.path,
+        show_group_invitations=show_group_invitations,
+        pending_group_invitations=pending_group_invitations,
+    )
     base_context = {
-        "current_user": getattr(request.state, "current_user", None),
+        "current_user": current_user,
         # 所有租户页面共用同一个可信 CSRF Cookie；状态变更表单必须把原始值放入
         # 隐藏字段，由对应路由再与数据库会话摘要进行三方校验。
         "csrf_token": request.cookies.get(TENANT_CSRF_COOKIE, ""),

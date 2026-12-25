@@ -103,7 +103,7 @@ def save_ai_setting(
 def is_ai_ready(setting: TenantAiSetting | None) -> bool:
     """总开关打开且地址、模型、密钥齐全才算可用。"""
 
-    return bool(setting and setting.enabled and setting.model and ai_providers.ready(setting.provider, setting.tenant_id))
+    return bool(setting and setting.enabled and ai_providers.snapshot(setting.provider, setting.tenant_id, setting.model))
 
 
 @dataclass(frozen=True)
@@ -119,6 +119,7 @@ class ModelConfig:
     api_key: str = field(repr=False)
     chat_enabled: bool = False
     persona: str = ""
+    provider_config: ai_providers.ModelConfig | None = field(default=None, repr=False)
 
 
 def snapshot_setting(setting: TenantAiSetting) -> ModelConfig:
@@ -133,6 +134,7 @@ def snapshot_setting(setting: TenantAiSetting) -> ModelConfig:
         api_key=provider.api_key,
         chat_enabled=bool(setting.chat_enabled),
         persona=setting.persona or "",
+        provider_config=provider,
     )
 
 
@@ -212,16 +214,16 @@ def resolve_for_conversation(
         api_key=connection.api_key,
         chat_enabled=chat_enabled,
         persona=(override.persona if override and override.persona else setting.persona) or "",
+        provider_config=connection,
     )
-    # 地址、模型、密钥合并后仍不齐全就不可用(例如租户没配、群里也没配全)。
-    if not (config.api_base and config.model and config.api_key):
-        return None
     vision_config = ai_vision.snapshot_setting(setting) if not override or override.vision_enabled else None
     image_config = ai_drawing.snapshot_setting(setting) if chat_enabled and (chat_type == "direct" or override and override.image_enabled) else None
     return AiResolution(setting=setting, config=config, chat_enabled=chat_enabled, memory_enabled=memory_enabled, memory_all=memory_all, web_search=web_search, group_name=group_name, chatroom_id=chatroom_id, vision_config=vision_config, image_config=image_config)
 
 
 def _build_client(config: ModelConfig | ai_vision.VisionConfig) -> PluginTextGenerationClient:
+    if config.provider_config:
+        return config.provider_config.client()
     return PluginTextGenerationClient(api_base=config.api_base, model=config.model, api_key=config.api_key)
 
 

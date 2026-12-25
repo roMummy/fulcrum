@@ -1,6 +1,7 @@
 import uuid
 
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.time import now_shanghai
@@ -997,6 +998,9 @@ class AiProvider(Base, TenantOwnedMixin, TimestampMixin):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     models_json: Mapped[str] = mapped_column(Text, default="[]")
     manual_models_json: Mapped[str] = mapped_column(Text, default="[]")
+    connection_json: Mapped[str | None] = mapped_column(Text().with_variant(MEDIUMTEXT(), "mysql", "mariadb"), nullable=True)
+    model_options_json: Mapped[str | None] = mapped_column(Text().with_variant(MEDIUMTEXT(), "mysql", "mariadb"), nullable=True)
+    catalog_updated_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revision: Mapped[int] = mapped_column(Integer, default=1)
 
 
@@ -1109,3 +1113,54 @@ class FriendCheckItem(Base, TenantOwnedMixin, TimestampMixin):
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     job_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     completed_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WebridgeGroupInvitation(Base, TenantOwnedMixin, TimestampMixin):
+    """微桥 8080 私聊入群邀请收件箱记录。
+
+    仅保存 message_id 与展示摘要及可选 URL 哈希，严禁明文保存含 ticket 的原始邀请 URL。
+    """
+
+    __tablename__ = "webridge_group_invitations"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "channel_id",
+            "owner_account_id",
+            "message_id",
+            name="uq_webridge_group_inv_msg",
+        ),
+        Index(
+            "ix_webridge_group_invitations_list",
+            "tenant_id",
+            "channel_id",
+            "owner_account_id",
+            "status",
+            "id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id"), index=True)
+    owner_account_id: Mapped[str] = mapped_column(String(128))
+    message_id: Mapped[str] = mapped_column(String(32))
+    url_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    inviter_external_id: Mapped[str] = mapped_column(String(128), default="")
+    inviter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    card_title: Mapped[str] = mapped_column(String(255), default="")
+    card_desc: Mapped[str] = mapped_column(String(512), default="")
+    room_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    room_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    member_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    request_submitted: Mapped[bool] = mapped_column(Boolean, default=False)
+    membership_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    restriction_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    warning: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    active_job_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    last_action: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    received_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), default=now_shanghai)
+    checked_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accepted_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
