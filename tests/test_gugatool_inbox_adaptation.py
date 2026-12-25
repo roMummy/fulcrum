@@ -157,6 +157,29 @@ def test_guga_invitation_capture_dedup_and_no_secret_stored(env) -> None:
     assert "GUGA_SECRET_TICKET" not in json.dumps(card, ensure_ascii=False)
 
 
+def test_guga_invitation_uuid_event_id_captured_and_matched(env, woken) -> None:
+    db, channel = env
+    event_id = "C182A9D2-9A8A-41B2-8F70-9C1ABACEBB3B"
+    channel_events.ingest_inbound_event(db, channel, _invite_item(event_id))
+    row = db.scalar(select(WebridgeGroupInvitation))
+    assert row is not None
+    assert row.message_id == event_id
+    msg = db.scalar(select(Message).where(Message.external_message_id == event_id))
+    assert msg is not None
+    card = group_invitations.lookup_for_messages(db, channel, [msg], can_edit=True)[int(msg.id)]
+    assert card["linked"] is True
+    assert card["accept_url"].endswith("/accept") and "wechat-gugatool" in card["accept_url"]
+    _ch, claimed_row, job = group_invitations.enqueue_invitation_action(
+        db, tenant_id=channel.tenant_id, channel_id=channel.id, invitation_id=row.id, action="query",
+    )
+    db.commit()
+    data = json.loads(job.payload_json or "{}")
+    assert data["command"]["command_name"] == "get_group_invitation"
+    assert data["command"]["params"] == {"message_id": event_id}
+    claimed = guga_service.claim_commands(db, channel, _identity())
+    assert claimed[0]["params"] == {"message_id": event_id}
+
+
 def test_guga_invitation_accept_command_flow_uses_agent_queue(env, woken) -> None:
     db, channel = env
     channel_events.ingest_inbound_event(db, channel, _invite_item())

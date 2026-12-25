@@ -49,6 +49,8 @@ INVITE_URL_PATH = "/cgi-bin/mmsupport-bin/addchatroombyinvite"
 UINT64_MAX = (1 << 64) - 1
 
 _UINT64_RE = re.compile(r"^[1-9][0-9]{0,19}$")
+# 咕嘎助手事件 ID 是 UUID（或本地/服务端数字 ID），入参/出参只允许安全字符。
+_GUGATOOL_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _CDATA_RE = re.compile(r"^\s*<!\[CDATA\[(.*?)\]\]>\s*$", re.DOTALL)
 _XML_TAG_CACHE: dict[str, re.Pattern[str]] = {}
 
@@ -125,6 +127,14 @@ def is_valid_message_id(value: Any) -> bool:
     if not _UINT64_RE.match(value):
         return False
     return int(value) <= UINT64_MAX
+
+
+def is_valid_invitation_message_id(value: Any, channel_type: str = "wechat_webridge") -> bool:
+    """按渠道校验邀请消息 ID：微桥仍要求 uint64；咕嘎助手允许 UUID / 数字等安全 ID。"""
+
+    if channel_type == "wechat_gugatool":
+        return isinstance(value, str) and bool(_GUGATOOL_MESSAGE_ID_RE.match(value))
+    return is_valid_message_id(value)
 
 
 def is_group_invitation_url(url: str) -> bool:
@@ -288,7 +298,7 @@ def observe_inbound_event(
 
     raw_message_id = message.get("external_message_id")
     message_id = str(raw_message_id).strip() if raw_message_id is not None else ""
-    if not is_valid_message_id(message_id):
+    if not is_valid_invitation_message_id(message_id, channel.channel_type):
         return None
 
     card_title = (
@@ -494,7 +504,7 @@ def lookup_for_messages(
     ext_to_msg_ids: dict[str, list[int]] = {}
     for msg in messages:
         ext_id = str(getattr(msg, "external_message_id", None) or "").strip()
-        if is_valid_message_id(ext_id):
+        if is_valid_invitation_message_id(ext_id, channel.channel_type):
             ext_to_msg_ids.setdefault(ext_id, []).append(int(msg.id))
     if not ext_to_msg_ids:
         return {}
@@ -904,7 +914,9 @@ def enqueue_invitation_action(
         if channel.channel_type == "wechat_gugatool":
             raise InvitationActionError(400, f"手机端未声明{action_label}能力，请更新并重新连接咕嘎助手")
         raise InvitationActionError(400, f"设备未声明{action_label}能力，请更新并重新连接微桥")
-    if not is_valid_message_id(row.message_id):
+    if not is_valid_invitation_message_id(row.message_id, channel.channel_type):
+        if channel.channel_type == "wechat_gugatool":
+            raise InvitationActionError(400, "邀请消息编号无效，无法下发命令")
         raise InvitationActionError(400, "邀请消息编号无效，无法向微桥下发命令")
 
     if action == "query":

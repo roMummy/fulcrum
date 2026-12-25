@@ -1143,7 +1143,7 @@ class WebridgeGroupInvitation(Base, TenantOwnedMixin, TimestampMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id"), index=True)
     owner_account_id: Mapped[str] = mapped_column(String(128))
-    message_id: Mapped[str] = mapped_column(String(32))
+    message_id: Mapped[str] = mapped_column(String(128))
     url_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     inviter_external_id: Mapped[str] = mapped_column(String(128), default="")
     inviter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
