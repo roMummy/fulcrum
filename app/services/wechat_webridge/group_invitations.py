@@ -80,7 +80,7 @@ STATUS_META: dict[str, tuple[str, str]] = {
     "unknown": ("结果待核实", "warning"),
 }
 
-_SENSITIVE_RESULT_KEYS = frozenset({"url", "invite_url", "app_msg_url", "ticket", "raw_url"})
+_SENSITIVE_RESULT_KEYS = frozenset({"url", "invite_url", "app_msg_url", "ticket", "raw_url", "raw_xml", "xml", "rawxml"})
 
 
 class InvitationActionError(ValueError):
@@ -1032,11 +1032,15 @@ def handle_command_result(
         if membership_verified:
             row.membership_verified = True
 
+        # 微桥/咕嘎助手手机端同意成功后可能返回 status=accepted + membership_verified=true，
+        # 或带 already_joined=true；只要成员身份已核实就应直接落为已入群。
         confirmed_joined = outer_ok and inner_ok and (
-            (biz_status == "joined" and membership_verified) or biz_status == "already_joined"
+            ((biz_status in ("joined", "accepted", "already_joined")) and membership_verified)
+            or biz_status == "already_joined"
         )
         if confirmed_joined:
-            row.status = "already_joined" if biz_status == "already_joined" else "joined"
+            already_joined = biz_status == "already_joined" or inner.get("already_joined") is True
+            row.status = "already_joined" if already_joined else "joined"
             row.membership_verified = True
             if command_type == CMD_ACCEPT_INVITATION or row.accepted_at is None:
                 row.accepted_at = now

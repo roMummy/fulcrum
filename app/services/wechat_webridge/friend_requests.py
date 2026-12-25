@@ -37,7 +37,7 @@ logger = get_logger(__name__)
 RELATED_TYPE = "webridge_friend_request"
 CMD_ACCEPT_FRIEND = "accept_friend_request"
 
-_SENSITIVE_KEYS = frozenset({"encrypt_username", "ticket", "v1", "v2"})
+_SENSITIVE_KEYS = frozenset({"encrypt_username", "encryptusername", "ticket", "v1", "v2", "raw_xml", "rawxml", "xml"})
 _NETWORK_OR_UNKNOWN_HINTS = ("timeout", "timed out", "network", "connection", "disconnect", "reset", "unknown")
 _MSG_XML_RE = re.compile(r"<msg\b", re.IGNORECASE)
 

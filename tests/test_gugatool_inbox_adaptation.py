@@ -197,6 +197,35 @@ def test_guga_invitation_accept_command_flow_uses_agent_queue(env, woken) -> Non
     assert "GUGA_SECRET_TICKET" not in (job.result_json or "")
 
 
+def test_guga_invitation_accepted_verified_maps_to_joined_and_redacts(env, woken) -> None:
+    db, channel = env
+    channel_events.ingest_inbound_event(db, channel, _invite_item("7890123456789012345"))
+    row = db.scalar(select(WebridgeGroupInvitation))
+    _ch, claimed_row, job = group_invitations.enqueue_invitation_action(
+        db, tenant_id=channel.tenant_id, channel_id=channel.id, invitation_id=row.id, action="accept",
+    )
+    db.commit()
+    claimed = guga_service.claim_commands(db, channel, _identity())
+    request_id = claimed[0]["request_id"]
+    flat = {
+        "ok": True, "status": "accepted", "membership_verified": True,
+        "room_id": "998877@chatroom", "room_name": "咕嘎测试群", "member_count": 5,
+        "url": INVITE_URL, "ticket": "GUGA_SECRET_TICKET", "raw_xml": f"<msg>{INVITE_URL}</msg>",
+    }
+    reply = guga_service.accept_command_result(
+        db, channel,
+        {"device_id": DEVICE, "request_id": request_id, "ok": True, "result": flat},
+    )
+    assert reply["status"] == "completed"
+    db.refresh(claimed_row)
+    db.refresh(job)
+    assert claimed_row.status == "joined" and claimed_row.membership_verified is True
+    assert claimed_row.room_id == "998877@chatroom" and claimed_row.room_name == "咕嘎测试群"
+    assert job.status == "completed"
+    stored = job.result_json or ""
+    assert "GUGA_SECRET_TICKET" not in stored and "addchatroombyinvite" not in stored and "raw_xml" not in stored
+
+
 def test_guga_invitation_accept_timeout_locks_duplicate_submit(env, woken) -> None:
     db, channel = env
     channel_events.ingest_inbound_event(db, channel, _invite_item("7890123456789012300"))
@@ -284,13 +313,18 @@ def test_guga_friend_request_capture_and_accept_flow(env, woken) -> None:
 
     reply = guga_service.accept_command_result(
         db, channel,
-        {"device_id": DEVICE, "request_id": request_id, "ok": True, "result": {"ok": True}},
+        {"device_id": DEVICE, "request_id": request_id, "ok": True,
+         "result": {"ok": True, "status": "accepted", "membership_verified": True,
+                    "encryptUsername": "ENC_GUGA_1", "Ticket": "GUGA_TICKET_1",
+                    "raw_xml": "<msg ticket=\"GUGA_TICKET_1\"/>"}},
     )
     assert reply["status"] == "completed"
     db.refresh(claimed_row)
     db.refresh(job)
     assert claimed_row.status == "confirmed"
     assert job.status == "completed"
+    assert "GUGA_TICKET_1" not in (job.result_json or "")
+    assert "ENC_GUGA_1" not in (job.result_json or "")
     # 成功后自动入队好友列表同步（咕嘎助手命令）
     followups = db.scalars(select(TaskJob).where(TaskJob.job_type == GUGA_JOB_TYPE, TaskJob.status == "pending")).all()
     assert any("get_friend_list" in (item.payload_json or "") for item in followups)
