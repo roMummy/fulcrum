@@ -32,7 +32,6 @@ TARGET_PLUGIN_CODES = {
     "chat_personality_book",
     "codex_reset",
     "codex_quota_allocator",
-    "codex_reset",
     "daily_news",
     "daily_ranking",
     "dify",
