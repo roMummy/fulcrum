@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
-from app.core.time import now_shanghai
+from app.core.time import ensure_shanghai_datetime, now_shanghai
 from app.models.entities import Channel, Message, TaskJob, WorkWechatContact
 from app.services.task_queue import enqueue_job, parse_job_payload
 from app.services.wechat_gugatool_directory import save_account_profile
@@ -323,6 +323,11 @@ def claim_commands(
                 "params": as_object(command.get("params")),
             }
         )
+        if job.related_type == "webridge_friend_request":
+            # 凭据已经放进待下发命令，落库载荷里立刻擦除，避免停在 running 时仍留明文。
+            from app.services.wechat_webridge.friend_requests import scrub_job_credentials
+
+            scrub_job_credentials(job)
         if len(commands) >= max(1, min(int(limit or 5), 20)):
             break
     db.commit()
@@ -356,6 +361,19 @@ def accept_command_result(db: Session, channel: Channel, payload: dict[str, Any]
         return {"ok": True, "accepted": False, "deduplicated": False}
     if job.status in {"completed", "failed"}:
         return {"ok": True, "accepted": True, "deduplicated": True, "job_id": int(job.id), "status": job.status}
+    # 好友申请 / 入群邀请复用统一状态机；先由专用处理器落状态、脱敏并结算任务。
+    if job.related_type == "webridge_friend_request":
+        from app.services.wechat_webridge.friend_requests import handle_command_result as handle_friend_request_result
+
+        handle_friend_request_result(db, channel, job, payload)
+        db.commit()
+        return {"ok": True, "accepted": True, "deduplicated": False, "job_id": int(job.id), "status": job.status}
+    if job.related_type == "webridge_group_invitation":
+        from app.services.wechat_webridge.group_invitations import handle_command_result as handle_group_invitation_result
+
+        handle_group_invitation_result(db, channel, job, payload)
+        db.commit()
+        return {"ok": True, "accepted": True, "deduplicated": False, "job_id": int(job.id), "status": job.status}
     data = parse_job_payload(job)
     command = as_object(data.get("command"))
     command_name = text(command.get("command_name"))
@@ -378,6 +396,17 @@ def accept_command_result(db: Session, channel: Channel, payload: dict[str, Any]
             from app.services.wechat_gugatool_chatrooms import apply_wechat_gugatool_roster_result
 
             apply_wechat_gugatool_roster_result(db, channel, room_id=room_id, result=result)
+    if command_name == "get_chatroom_member_detail":
+        # 新人入群时名册还没刷新时，成员详情能把头像立刻补进群成员表。
+        params = as_object(command.get("params"))
+        room_id = text(params.get("chatroom_wxid"))
+        member_wxid = text(params.get("member_wxid"))
+        if ok and room_id and member_wxid:
+            from app.services.wechat_gugatool_chatrooms import apply_wechat_gugatool_member_result
+
+            apply_wechat_gugatool_member_result(
+                db, channel, room_id=room_id, member_wxid=member_wxid, result=result,
+            )
     if ok and command_name == "get_friend_list":
         from app.services.wechat_gugatool_contacts import apply_wechat_gugatool_friend_list
 
@@ -412,7 +441,8 @@ def get_command_result(db: Session, channel: Channel, request_id: str) -> dict[s
 def reap_stale_commands(db: Session, channel: Channel) -> int:
     """回收领取后超时未回报的命令;发送类不自动重试,避免重复消息。"""
 
-    cutoff = now_shanghai() - timedelta(seconds=COMMAND_RUNNING_TIMEOUT_SECONDS)
+    current_time = now_shanghai()
+    cutoff = current_time - timedelta(seconds=COMMAND_RUNNING_TIMEOUT_SECONDS)
     jobs = db.scalars(
         select(TaskJob).where(
             TaskJob.job_type == JOB_TYPE,
@@ -423,9 +453,21 @@ def reap_stale_commands(db: Session, channel: Channel) -> int:
     ).all()
     reaped = 0
     for job in jobs:
+        locked_at = ensure_shanghai_datetime(job.locked_at) if job.locked_at else None
+        if locked_at and locked_at >= current_time - timedelta(seconds=_command_timeout_seconds(job)):
+            # 含大体积 base64 的发送命令按负载大小放宽，手机下载和上传都需要时间。
+            continue
         data = parse_job_payload(job)
         if int(data.get("channel_id") or 0) != int(channel.id):
             continue
+        if job.related_type == "webridge_friend_request":
+            from app.services.wechat_webridge.friend_requests import handle_command_timeout as handle_friend_request_timeout
+
+            handle_friend_request_timeout(db, channel, job)
+        elif job.related_type == "webridge_group_invitation":
+            from app.services.wechat_webridge.group_invitations import handle_command_timeout as handle_group_invitation_timeout
+
+            handle_group_invitation_timeout(db, channel, job)
         job.status = "failed"
         job.error_message = "guga_agent_command_timeout"
         job.finished_at = now_shanghai()
@@ -434,6 +476,25 @@ def reap_stale_commands(db: Session, channel: Channel) -> int:
     if reaped:
         db.commit()
     return reaped
+
+
+def _command_timeout_seconds(job: TaskJob) -> int:
+    """大命令的 base64 媒体需要更长时间；按载荷每 MB 额外预留 3 秒。"""
+
+    try:
+        stored = json.loads(job.payload_json or "{}")
+    except (TypeError, ValueError):
+        return COMMAND_RUNNING_TIMEOUT_SECONDS
+    if not isinstance(stored, dict) or stored.get("__storage__") != "file":
+        return COMMAND_RUNNING_TIMEOUT_SECONDS
+    try:
+        size_bytes = int(stored.get("payload_size") or 0)
+    except (TypeError, ValueError):
+        size_bytes = 0
+    return min(
+        COMMAND_RUNNING_TIMEOUT_SECONDS + max(0, size_bytes // (1024 * 1024)) * 3,
+        1800,
+    )
 
 
 def mark_event_seen(channel: Channel, payload: dict[str, Any]) -> str:
@@ -453,6 +514,12 @@ def ingest_event(db: Session, channel: Channel, payload: dict[str, Any]) -> dict
     from app.services.channel_events import ingest_inbound_event
 
     event_name = text(payload.get("event_name")) or "message.received"
+    if event_name in {"friend_request", "friend.request", "friend_request.received"}:
+        from app.services.wechat_webridge.friend_requests import receive as receive_friend_request
+
+        receive_friend_request(db, channel, payload)
+        db.commit()
+        return {"ok": True, "ignored": True, "reason": "gugatool_friend_request_captured"}
     body = as_object(payload.get("body"))
     # 手机只上报消息/撤回两类事件;body 与直连 Msg/Sync 的 item 结构一致,
     # 因此可以直接复用适配器里已有的 normalize 实现。
@@ -464,6 +531,11 @@ def ingest_event(db: Session, channel: Channel, payload: dict[str, Any]) -> dict
     normalized = as_object(result.get("normalized"))
     conversation = as_object(normalized.get("conversation"))
     room_id = text(conversation.get("external_id"))
+    # 新人入群必须刷新名册：进程缓存里只有入群前的旧成员，等不到新人头像。
+    # 结构化 eventName 和 10002 系统消息都算入群，由成员事件解析统一判断。
+    from app.services.group_features.member_change import is_join_event
+
+    member_join = is_join_event(normalized)
     if (
         not result.get("deduplicated")
         and text(conversation.get("chat_type")) == "group"
@@ -471,7 +543,7 @@ def ingest_event(db: Session, channel: Channel, payload: dict[str, Any]) -> dict
     ):
         from app.services.wechat_gugatool_directory import cached_group, request_group_refresh
 
-        if not cached_group(int(channel.id), room_id) and request_group_refresh(int(channel.id), room_id):
+        if (member_join or not cached_group(int(channel.id), room_id)) and request_group_refresh(int(channel.id), room_id):
             try:
                 # 事件响应后再由手机领取,避免在 HTTP 事件请求里同步等待命令。
                 enqueue_command(

@@ -1,0 +1,408 @@
+[plugin]
+code = "link_parser"
+display_name = "多平台链接解析"
+plugin_type = "rule"
+version = "0.1.0"
+author = "Fulcrum"
+description = "解析 B 站、小红书、快手等多平台链接，统一发送文本、链接卡片和媒体。"
+default_enabled = false
+
+[capability]
+channel_types = ["wechat_ipad", "wechat_winauto", "telegram", "openclaw", "simulator", "workwechat", "wechat_webridge", "wechat_gugatool"]
+chat_types = ["direct", "group"]
+message_types = ["text", "app", "link", "video_channel"]
+priority = 100
+consume_policy = "continue"
+timeout_ms = 480000
+
+[matcher]
+# 先由插件自定义 matcher 识别平台，关键词只负责让所有链接进入候选。
+keywords = ["http://", "https://", "视频号", "finderFeed"]
+require_mention = false
+
+[secrets]
+fields = [
+    "bilibili_cookies", "xhs_cookies", "kuaishou_cookies",
+    "weibo_cookies", "zhihu_cookies", "nga_cookies", "allcpp_cookies",
+    "acfun_cookies", "ncm_cookies", "xiaoheihe_cookies", "tiktok_cookies",
+    "twitter_cookies", "youtube_cookies", "instagram_cookies",
+    "wechat_channel_parse_api_secret", "xiaoheihe_proxy_url",
+]
+
+[runtime]
+enable_bilibili = true
+bilibili_quality = 32
+enable_xhs = true
+enable_kuaishou = true
+enable_wechat_channel = true
+enable_weibo = true
+enable_zhihu = true
+enable_nga = true
+enable_allcpp = true
+enable_acfun = true
+enable_ncm = true
+enable_xiaoheihe = true
+enable_tiktok = true
+enable_twitter = true
+enable_youtube = true
+enable_instagram = true
+bilibili_cookies = ""
+xhs_cookies = ""
+kuaishou_cookies = ""
+weibo_cookies = ""
+zhihu_cookies = ""
+nga_cookies = ""
+allcpp_cookies = ""
+acfun_cookies = ""
+ncm_cookies = ""
+xiaoheihe_cookies = ""
+xiaoheihe_proxy_url = ""
+tiktok_cookies = ""
+twitter_cookies = ""
+youtube_cookies = ""
+instagram_cookies = ""
+twitter_api_base = "https://api.fxtwitter.com"
+allcpp_show_work_content = false
+allcpp_text_max_length = 100
+wechat_channel_parse_api_url = "https://api.dudunas.top/api/sphshortlink"
+wechat_channel_parse_api_secret = ""
+user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+timeout_seconds = 25
+send_text = true
+send_link_card = true
+send_video = true
+max_images = 9
+max_image_size_mb = 8
+max_video_size_mb = 30
+force_download_video = false
+
+[[config.fields]]
+key = "enable_bilibili"
+label = "B站"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_xhs"
+label = "小红书"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_kuaishou"
+label = "快手"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_wechat_channel"
+label = "微信视频号"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_weibo"
+label = "微博"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_zhihu"
+label = "知乎"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_nga"
+label = "NGA"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_allcpp"
+label = "CPP"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_acfun"
+label = "AcFun"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_ncm"
+label = "网易云音乐"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_xiaoheihe"
+label = "小黑盒"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_tiktok"
+label = "TikTok"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_twitter"
+label = "Twitter/X"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_youtube"
+label = "YouTube"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "enable_instagram"
+label = "Instagram"
+kind = "bool"
+default = true
+group = "平台开关"
+
+[[config.fields]]
+key = "bilibili_quality"
+label = "B站视频清晰度"
+kind = "select"
+default = "32"
+options = ["16", "32", "64", "80"]
+group = "B站"
+hint = "数值越大越清晰、文件越大；咕嘎渠道建议 32（480P）。"
+
+[[config.fields]]
+key = "bilibili_cookies"
+label = "B站 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；高画质或接口受限时使用。"
+
+[[config.fields]]
+key = "xhs_cookies"
+label = "小红书 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；建议配置，可提高解析成功率。"
+
+[[config.fields]]
+key = "kuaishou_cookies"
+label = "快手 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；登录态可提高成功率。"
+
+[[config.fields]]
+key = "weibo_cookies"
+label = "微博 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；受限内容需要。"
+
+[[config.fields]]
+key = "zhihu_cookies"
+label = "知乎 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；反爬或登录页时使用。"
+
+[[config.fields]]
+key = "nga_cookies"
+label = "NGA Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；登录可见内容需要。"
+
+[[config.fields]]
+key = "allcpp_cookies"
+label = "CPP Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；图集试阅需要登录态。"
+
+[[config.fields]]
+key = "acfun_cookies"
+label = "AcFun Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填。"
+
+[[config.fields]]
+key = "ncm_cookies"
+label = "网易云 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；部分版权内容需要。"
+
+[[config.fields]]
+key = "xiaoheihe_cookies"
+label = "小黑盒 Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；可提高成功率。"
+
+[[config.fields]]
+key = "xiaoheihe_proxy_url"
+label = "小黑盒代理地址"
+kind = "secret"
+group = "请求设置"
+hint = "选填；小黑盒接口触发风控时使用，需部署侧已批准该代理。"
+
+[[config.fields]]
+key = "tiktok_cookies"
+label = "TikTok Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；部分内容需要。"
+
+[[config.fields]]
+key = "twitter_cookies"
+label = "Twitter/X Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；当前主要走 FxTwitter 公开接口。"
+
+[[config.fields]]
+key = "youtube_cookies"
+label = "YouTube Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；受限视频需要。"
+
+[[config.fields]]
+key = "instagram_cookies"
+label = "Instagram Cookies"
+kind = "secret"
+group = "平台 Cookie"
+hint = "选填；私有或受限内容需要。"
+
+[[config.fields]]
+key = "twitter_api_base"
+label = "Twitter 解析服务"
+kind = "url"
+default = "https://api.fxtwitter.com"
+group = "Twitter/X"
+hint = "默认使用 FxTwitter 公开接口。"
+
+[[config.fields]]
+key = "allcpp_show_work_content"
+label = "CPP 显示图文正文"
+kind = "bool"
+default = false
+group = "CPP"
+
+[[config.fields]]
+key = "allcpp_text_max_length"
+label = "CPP 正文最大字数"
+kind = "number"
+default = 100
+min = 0
+max = 2000
+group = "CPP"
+
+[[config.fields]]
+key = "wechat_channel_parse_api_url"
+label = "视频号解析接口"
+kind = "url"
+default = "https://api.dudunas.top/api/sphshortlink"
+group = "微信视频号"
+hint = "旧 dudunas 地址，或自建 parse_sph 地址。"
+
+[[config.fields]]
+key = "wechat_channel_parse_api_secret"
+label = "视频号解析 AppSecret"
+kind = "secret"
+group = "微信视频号"
+hint = "旧 dudunas 接口需要；新 parse_sph 接口留空。"
+
+[[config.fields]]
+key = "user_agent"
+label = "User-Agent"
+kind = "text"
+default = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+group = "请求设置"
+
+[[config.fields]]
+key = "timeout_seconds"
+label = "单次解析超时（秒）"
+kind = "number"
+default = 25
+min = 5
+max = 55
+group = "请求设置"
+
+[[config.fields]]
+key = "send_text"
+label = "发送文字摘要"
+kind = "bool"
+default = true
+group = "发送设置"
+
+[[config.fields]]
+key = "send_link_card"
+label = "发送链接卡片"
+kind = "bool"
+default = true
+group = "发送设置"
+
+[[config.fields]]
+key = "send_video"
+label = "发送视频"
+kind = "bool"
+default = true
+group = "发送设置"
+
+[[config.fields]]
+key = "max_images"
+label = "最多图片数"
+kind = "number"
+default = 9
+min = 1
+max = 20
+group = "发送设置"
+
+[[config.fields]]
+key = "max_image_size_mb"
+label = "单张图片上限（MB）"
+kind = "number"
+default = 8
+min = 1
+max = 30
+group = "发送设置"
+
+[[config.fields]]
+key = "max_video_size_mb"
+label = "视频下载上限（MB）"
+kind = "number"
+default = 30
+min = 1
+max = 100
+group = "发送设置"
+hint = "超过上限只发送链接卡片；咕嘎渠道最高支持 100MB，大文件下载会更慢。"
+
+[[config.fields]]
+key = "force_download_video"
+label = "强制下载视频"
+kind = "bool"
+default = false
+group = "发送设置"
+hint = "开启后所有视频都先下载再发送，适合需要 Referer 的平台。"

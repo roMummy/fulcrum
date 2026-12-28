@@ -45,14 +45,15 @@ def ingest_inbound_event(
         if contains_request(payload):
             return {"ok": True, "ignored": True, "mapped": False, "normalized": {}, "deduplicated": False,
                     "reason": "friend_request_requires_sync", "raw_event_id": None}
-    if channel.channel_type == "wechat_webridge":
+    if channel.channel_type in {"wechat_webridge", "wechat_gugatool"}:
         from app.services.wechat_webridge import friend_requests as webridge_friend_requests
 
         if webridge_friend_requests.is_friend_request_event(payload):
             webridge_friend_requests.receive(db, channel, payload)
             db.commit()
+            reason = "gugatool_friend_request_captured" if channel.channel_type == "wechat_gugatool" else "webridge_friend_request_captured"
             return {"ok": True, "ignored": True, "mapped": False, "normalized": {}, "deduplicated": False,
-                    "reason": "webridge_friend_request_captured", "raw_event_id": None}
+                    "reason": reason, "raw_event_id": None}
     logger.info(
         "ingesting inbound event",
         extra={"channel_id": channel.id, "channel_type": channel.channel_type, "source": source or channel.channel_type},
@@ -223,8 +224,52 @@ def ingest_normalized_event(
     if channel.channel_type == "wechat_gugatool":
         # 撤回通知已提前结束；只有普通群消息才补齐群实体和名册，不能把系统通知当作发言。
         from app.services.wechat_gugatool_chatrooms import sync_wechat_gugatool_chatroom_from_message
+        from app.services.wechat_webridge.group_invitations import observe_inbound_event as observe_group_invitation
 
         sync_wechat_gugatool_chatroom_from_message(db, channel, normalized, conversation=conversation)
+        # 私聊收到的微信原生入群邀请卡片进入统一收件箱（按渠道+当前登录账号隔离）。
+        observe_group_invitation(db, channel, normalized, conversation)
+        # 新人入群时进程缓存只有入群前的旧名册，必须在派发欢迎任务前重新拉取，
+        # 否则头像要等十分钟缓存过期后才可能出现。
+        from app.services.group_features.member_change import is_join_event, parse_member_change
+
+        conversation_payload = normalized.get("conversation") or {}
+        room_id = str(conversation_payload.get("external_id") or "").strip()
+        if (
+            str(conversation_payload.get("chat_type") or "") == "group"
+            and is_join_event(normalized)
+            and room_id.endswith("@chatroom")
+        ):
+            from app.services.guga_agent.service import enqueue_command
+            from app.services.wechat_gugatool_directory import finish_group_refresh, request_group_refresh
+
+            if request_group_refresh(int(channel.id), room_id):
+                try:
+                    enqueue_command(
+                        db, channel, command_name="get_chatroom_info",
+                        params={"chatroom_wxid": room_id}, priority=6, purpose="chatroom_roster",
+                    )
+                except Exception:  # noqa: BLE001
+                    finish_group_refresh(int(channel.id), room_id)
+                    logger.exception("enqueue chatroom roster refresh failed", extra={"channel_id": channel.id})
+            # 名册是手机缓存的旧快照，新人往往要在几分钟后才出现；再按 wxid 查一次
+            # 成员详情，欢迎卡片才能在等待窗口内用上头像。
+            joined_members = (parse_member_change(normalized) or {}).get("members") or []
+            for item in joined_members[:3]:
+                member_wxid = str((item or {}).get("external_id") or "").strip()
+                if not member_wxid:
+                    continue
+                try:
+                    enqueue_command(
+                        db, channel, command_name="get_chatroom_member_detail",
+                        params={"chatroom_wxid": room_id, "member_wxid": member_wxid},
+                        priority=6, purpose="chatroom_member",
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "enqueue chatroom member detail failed",
+                        extra={"channel_id": channel.id, "member_wxid": member_wxid},
+                    )
 
     if channel.channel_type == "wechat_ipad":
         from app.services.wechat_ipad.chatrooms import sync_wechat_ipad_chatroom_from_message

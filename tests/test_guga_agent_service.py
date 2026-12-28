@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -11,9 +12,20 @@ from sqlalchemy.orm import sessionmaker
 from app.core.db import Base
 from app.core.tenant_context import tenant_scope
 from app.core.tenant_db import open_tenant_session
-from app.models.entities import Channel, Message, WorkWechatContact
+from app.core.time import now_shanghai
+from app.models.entities import Channel, Message, TaskJob, WorkWechatContact
 from app.services.guga_agent import service
-from app.services.guga_agent.contract import COMMAND_NAMES, GugaAgentError
+from app.services.guga_agent.contract import COMMAND_NAMES, COMMAND_RUNNING_TIMEOUT_SECONDS, GugaAgentError
+
+
+def test_command_timeout_grows_for_large_payloads() -> None:
+    small = SimpleNamespace(payload_json=json.dumps({"command": {"params": {}}}))
+    assert service._command_timeout_seconds(small) == COMMAND_RUNNING_TIMEOUT_SECONDS
+
+    large = SimpleNamespace(
+        payload_json=json.dumps({"__storage__": "file", "payload_size": 140 * 1024 * 1024})
+    )
+    assert service._command_timeout_seconds(large) > COMMAND_RUNNING_TIMEOUT_SECONDS
 
 
 @pytest.fixture()
@@ -299,6 +311,112 @@ def test_profile_result_updates_account_profile(session_factory) -> None:
         runtime = json.loads(channel.runtime_info_json)
         assert runtime["account_profile"]["name"] == "咕咕嘎嘎"
         assert runtime["account_profile"]["avatar_url"] == "https://example.com/self.jpg"
+
+
+def test_member_join_forces_roster_refresh_even_with_cached_group(session_factory, monkeypatch) -> None:
+    """新人入群时缓存里的旧名册没有此人头像，必须重新拉取群名册。"""
+
+    from app.services import wechat_gugatool_directory as directory
+
+    with tenant_scope(7), open_tenant_session(session_factory) as db:
+        channel = _channel(db)
+        service.register_device(db, channel, {"device_id": "device-1", "account_id": "wxid_self"})
+        directory.clear_cache()
+        directory.cache_group(int(channel.id), "123@chatroom", title="测试群", members={"wxid_old": {"name": "旧成员"}})
+        captured = []
+        message_type = ["group_member_join"]
+
+        def fake_ingest(*args, **kwargs):
+            return {"normalized": {
+                "conversation": {"chat_type": "group", "external_id": "123@chatroom"},
+                "message": {"message_type": message_type[0]},
+            }, "deduplicated": False}
+
+        monkeypatch.setattr("app.services.channel_events.ingest_inbound_event", fake_ingest)
+        monkeypatch.setattr(service, "enqueue_command", lambda *args, **kwargs: captured.append(kwargs))
+        service.ingest_event(db, channel, {"device_id": "device-1", "event_name": "message.received", "body": {"id": "join-1"}})
+        assert len(captured) == 1
+        assert captured[0]["command_name"] == "get_chatroom_info"
+        assert captured[0]["params"] == {"chatroom_wxid": "123@chatroom"}
+        assert directory.group_refresh_pending(int(channel.id), "123@chatroom") is True
+
+        # 普通群消息仍然沿用缓存，不额外拉名册。
+        captured.clear()
+        message_type[0] = "text"
+        directory.clear_cache()
+        directory.cache_group(int(channel.id), "123@chatroom", title="测试群", members={"wxid_old": {"name": "旧成员"}})
+        service.ingest_event(db, channel, {"device_id": "device-1", "event_name": "message.received", "body": {"id": "msg-1"}})
+        assert captured == []
+        directory.clear_cache()
+
+
+def test_group_member_join_enqueues_roster_refresh_before_dispatch(session_factory) -> None:
+    """入群事件在同一个入站事务里下发名册刷新，欢迎任务不会抢在头像同步前发送。"""
+
+    from app.services import channel_events
+    from app.services import wechat_gugatool_directory as directory
+
+    with tenant_scope(7), open_tenant_session(session_factory) as db:
+        channel = _channel(db)
+        db.commit()
+        directory.clear_cache()
+        result = channel_events.ingest_inbound_event(db, channel, {
+            "id": "join-100", "kind": "incoming",
+            "fromUser": "123@chatroom", "toUser": "wxid_self", "realChatUser": "wxid_new",
+            "messageType": 1, "eventName": "group_member_join", "memberID": "wxid_new",
+            "memberNickName": "新人", "content": "新人 加入了群聊",
+            "createTime": int(now_shanghai().timestamp()), "localMessageID": 1, "serverMessageID": 2,
+        })
+        assert result["normalized"]["message"]["message_type"] == "group_member_join"
+        payloads = [json.loads(job.payload_json) for job in db.scalars(select(TaskJob)).all()]
+        assert any(
+            item.get("command", {}).get("command_name") == "get_chatroom_info"
+            and item["command"].get("params") == {"chatroom_wxid": "123@chatroom"}
+            for item in payloads
+        )
+        assert directory.group_refresh_pending(int(channel.id), "123@chatroom") is True
+        directory.clear_cache()
+
+
+def test_sysmsg_join_without_event_name_still_refreshes_roster(session_factory) -> None:
+    """手机只用 10002 系统消息报告入群时也要拉名册，否则欢迎卡片拿不到新人头像。"""
+
+    from app.services import channel_events
+    from app.services import wechat_gugatool_directory as directory
+
+    xml = (
+        '<sysmsg type="sysmsgtemplate"><sysmsgtemplate><content_template type="tmpl_type_profile">'
+        '<template>"$names$"加入了群聊</template><link_list>'
+        '<link name="names" type="link_profile"><memberlist><member>'
+        '<username>wxid_new</username><nickname>新人</nickname>'
+        '</member></memberlist></link></link_list></content_template></sysmsgtemplate></sysmsg>'
+    )
+    with tenant_scope(7), open_tenant_session(session_factory) as db:
+        channel = _channel(db)
+        db.commit()
+        directory.clear_cache()
+        result = channel_events.ingest_inbound_event(db, channel, {
+            "id": "join-sysmsg-1", "kind": "incoming",
+            "fromUser": "123@chatroom", "toUser": "wxid_self",
+            "messageType": 10002, "content": f"123@chatroom:\n{xml}",
+            "createTime": int(now_shanghai().timestamp()), "localMessageID": 3, "serverMessageID": 4,
+        })
+        assert result["normalized"]["message"]["message_type"] == "system"
+        assert result["normalized"]["details"]["member_change"]["change_type"] == "join"
+        payloads = [json.loads(job.payload_json) for job in db.scalars(select(TaskJob)).all()]
+        assert any(
+            item.get("command", {}).get("command_name") == "get_chatroom_info"
+            and item["command"].get("params") == {"chatroom_wxid": "123@chatroom"}
+            for item in payloads
+        )
+        # 名册是旧快照，还要按 wxid 查一次成员详情，欢迎卡片才能拿到头像。
+        assert any(
+            item.get("command", {}).get("command_name") == "get_chatroom_member_detail"
+            and item["command"].get("params") == {"chatroom_wxid": "123@chatroom", "member_wxid": "wxid_new"}
+            for item in payloads
+        )
+        assert directory.group_refresh_pending(int(channel.id), "123@chatroom") is True
+        directory.clear_cache()
 
 
 def test_sync_messages_result_ingests_history(session_factory) -> None:

@@ -12,6 +12,7 @@ from app.core.tenant_context import require_tenant_id
 from app.core.time import ensure_shanghai_datetime, now_shanghai
 from app.models.entities import Channel, TaskJob
 from app.services.task_queue import WORKWECHAT_CLOUD_CONTROL_JOB, parse_job_payload
+from app.services.guga_agent.contract import JOB_TYPE as GUGA_JOB_TYPE, COMMAND_RUNNING_TIMEOUT_SECONDS as GUGA_COMMAND_TIMEOUT_SECONDS
 from app.services.wechat_webridge.contract import JOB_TYPE, as_object
 from app.services.wechat_webridge.service import COMMAND_RUNNING_TIMEOUT_SECONDS
 
@@ -87,7 +88,7 @@ def _completed_message(job: TaskJob, action: str, label: str) -> str | None:
         return None
     if not isinstance(result, dict) or _has_failure(result):
         return None
-    if job.job_type == JOB_TYPE:
+    if job.job_type in {JOB_TYPE, GUGA_JOB_TYPE}:
         envelope = result.get("webridge")
         if not isinstance(envelope, dict) or _has_failure(envelope):
             return None
@@ -141,7 +142,11 @@ def build_operation_status(db: Session, channel: Channel, job_ids: list[int]) ->
     with db.no_autoflush:
         if channel.tenant_id != tenant_id or channel.deleted_at is not None:
             raise OperationFeedbackError(404, "未找到本账号的操作任务")
-        expected_type = {"wechat_webridge": JOB_TYPE, "workwechat": WORKWECHAT_CLOUD_CONTROL_JOB}.get(channel.channel_type)
+        expected_type = {
+            "wechat_webridge": JOB_TYPE,
+            "wechat_gugatool": GUGA_JOB_TYPE,
+            "workwechat": WORKWECHAT_CLOUD_CONTROL_JOB,
+        }.get(channel.channel_type)
         if expected_type is None:
             raise OperationFeedbackError(400, "此账号不支持任务进度查询")
         jobs = {job.id: job for job in db.scalars(select(TaskJob).where(
@@ -158,7 +163,8 @@ def build_operation_status(db: Session, channel: Channel, job_ids: list[int]) ->
     rows = []
     for job_id in job_ids:
         job, payload = jobs[job_id], payloads[job_id]
-        action = as_object(payload.get("command")).get("type") if job.job_type == JOB_TYPE else payload.get("action")
+        command = as_object(payload.get("command"))
+        action = (command.get("type") or command.get("command_name")) if job.job_type in {JOB_TYPE, GUGA_JOB_TYPE} else payload.get("action")
         action = action if isinstance(action, str) else ""
         if not action:
             raise OperationFeedbackError(404, "未找到本账号的操作任务")
@@ -170,9 +176,10 @@ def build_operation_status(db: Session, channel: Channel, job_ids: list[int]) ->
         end = ensure_shanghai_datetime(job.finished_at) if state in {"completed", "failed", "cancelled"} and job.finished_at else now
         elapsed = max(0, int((end - created).total_seconds()))
         if state in {"pending", "running"}:
-            if job.job_type == JOB_TYPE:
+            if job.job_type in {JOB_TYPE, GUGA_JOB_TYPE}:
                 anchor = job.created_at if state == "pending" else job.locked_at or job.started_at or job.created_at
-                timed_out = (now - ensure_shanghai_datetime(anchor)).total_seconds() > COMMAND_RUNNING_TIMEOUT_SECONDS
+                timeout_seconds = COMMAND_RUNNING_TIMEOUT_SECONDS if job.job_type == JOB_TYPE else GUGA_COMMAND_TIMEOUT_SECONDS
+                timed_out = (now - ensure_shanghai_datetime(anchor)).total_seconds() > timeout_seconds
             else:
                 timed_out = elapsed > 300 or bool(job.lease_expires_at and now > ensure_shanghai_datetime(job.lease_expires_at))
             if timed_out:

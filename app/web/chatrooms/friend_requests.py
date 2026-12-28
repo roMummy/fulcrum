@@ -1,4 +1,4 @@
-"""One inbox for iPad and WeBridge friend requests."""
+"""One inbox for iPad, WeBridge and GugaTool friend requests."""
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from sqlalchemy import func, select, tuple_
@@ -8,6 +8,7 @@ from app.services.account_identity import account_identity
 from app.services.directory_pages import PAGE_SIZE, _page
 from app.services.ops import record_audit
 from app.services.saas_auth import has_tenant_role
+from app.services.guga_agent import service as guga_agent_service
 from app.services.wechat_ipad.operations.friend_requests import (
     LABELS,
     accept as accept_ipad,
@@ -45,7 +46,10 @@ def inbox(request: Request, channel_id: int = 0, page: int = 1, return_to: str =
         for ch in webridge_channels:
             if channel_id and int(ch.id) != int(channel_id):
                 continue
-            reaped += webridge_service.reap_stale_commands(db, ch)
+            if ch.channel_type == "wechat_gugatool":
+                reaped += guga_agent_service.reap_stale_commands(db, ch)
+            else:
+                reaped += webridge_service.reap_stale_commands(db, ch)
         if reaped:
             db.commit()
 
@@ -57,15 +61,15 @@ def inbox(request: Request, channel_id: int = 0, page: int = 1, return_to: str =
         enabled: set[int] = set()
         webridge_meta: dict[int, dict[str, bool]] = {}
         for c in channels:
-            is_webridge = c.channel_type == "wechat_webridge"
+            is_remote = c.channel_type in {"wechat_webridge", "wechat_gugatool"}
             owner = (
                 webridge_group_invitations.channel_owner_account_id(c)
-                if is_webridge
+                if is_remote
                 else account_identity(c)["external_id"]
             )
             if not channel_id or c.id == channel_id:
                 owners[c.id] = owner
-            if is_webridge:
+            if is_remote:
                 is_enabled = bool(c.is_enabled and c.bot is not None and c.bot.is_enabled)
                 is_online = webridge_group_invitations.channel_is_online(c)
                 supports_accept = (
@@ -104,8 +108,9 @@ def inbox(request: Request, channel_id: int = 0, page: int = 1, return_to: str =
         disabled_reasons: dict[int, str] = {}
         for r in rows:
             ctype = channel_types.get(r.channel_id, "")
-            if ctype == "wechat_webridge":
-                accept_actions[r.id] = f"/channels/{r.channel_id}/wechat-webridge/requests/{r.id}/accept"
+            if ctype in {"wechat_webridge", "wechat_gugatool"}:
+                prefix = webridge_group_invitations.inbox_url_prefix(ctype)
+                accept_actions[r.id] = f"/channels/{r.channel_id}/{prefix}/requests/{r.id}/accept"
                 meta = webridge_meta.get(r.channel_id, {})
                 reason = webridge_friend_requests.disabled_reason(
                     r.status,
@@ -113,6 +118,7 @@ def inbox(request: Request, channel_id: int = 0, page: int = 1, return_to: str =
                     enabled=bool(meta.get("enabled")),
                     online=bool(meta.get("online")),
                     supports_accept=bool(meta.get("supports_accept")),
+                    channel_type=ctype,
                 )
                 if reason:
                     disabled_reasons[r.id] = reason
@@ -161,23 +167,25 @@ def accept_request(request: Request, channel_id: int, request_id: int, csrf_toke
         return _completed_operation_response(request, summary, safe_return_to(return_to, "/contacts/requests"), ok=ok)
 
 
-@router.post("/channels/{channel_id}/wechat-webridge/requests/{request_id}/accept")
-def accept_webridge_request(
+def _accept_remote_request(
     request: Request,
+    *,
     channel_id: int,
     request_id: int,
-    csrf_token: str = Form(""),
-    return_to: str = Form(""),
+    csrf_token: str,
+    return_to: str,
+    url_prefix: str,
 ):
     user = enforce_role(request, "ops")
     redirect_url = safe_return_to(return_to, "/contacts/requests")
+    audit_action = f"channel.{url_prefix}.friend-request"
     with get_session() as db:
         require_tenant_csrf(db, request, csrf_token or _csrf_from_header(request))
         try:
             channel, row, job = webridge_friend_requests.accept(db, user.tenant_id, channel_id, request_id)
             record_audit(
                 db,
-                "channel.wechat-webridge.friend-request",
+                audit_action,
                 "ipad_friend_request",
                 row.id,
                 f"channel={channel.id} applicant={row.applicant} job={job.id}",
@@ -188,7 +196,7 @@ def accept_webridge_request(
             db.rollback()
             record_audit(
                 db,
-                "channel.wechat-webridge.friend-request",
+                audit_action,
                 "ipad_friend_request",
                 request_id,
                 f"rejected status={exc.status_code} channel={channel_id} reason={exc.message}",
@@ -198,3 +206,31 @@ def accept_webridge_request(
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
         webridge_wakeup.notify(int(channel.id))
         return _queued_operation_response(request, db, channel, [job], redirect_url)
+
+
+@router.post("/channels/{channel_id}/wechat-webridge/requests/{request_id}/accept")
+def accept_webridge_request(
+    request: Request,
+    channel_id: int,
+    request_id: int,
+    csrf_token: str = Form(""),
+    return_to: str = Form(""),
+):
+    return _accept_remote_request(
+        request, channel_id=channel_id, request_id=request_id,
+        csrf_token=csrf_token, return_to=return_to, url_prefix="wechat-webridge",
+    )
+
+
+@router.post("/channels/{channel_id}/wechat-gugatool/requests/{request_id}/accept")
+def accept_gugatool_request(
+    request: Request,
+    channel_id: int,
+    request_id: int,
+    csrf_token: str = Form(""),
+    return_to: str = Form(""),
+):
+    return _accept_remote_request(
+        request, channel_id=channel_id, request_id=request_id,
+        csrf_token=csrf_token, return_to=return_to, url_prefix="wechat-gugatool",
+    )

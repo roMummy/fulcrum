@@ -169,7 +169,6 @@ def apply_wechat_gugatool_roster_result(
                 "is_admin": bool(item.get("IsAdmin")),
             }
     cache_group(int(channel.id), room, title=title, members=members)
-    finish_group_refresh(int(channel.id), room)
 
     seen_at = now_shanghai()
     chatroom, created = get_or_create_chatroom(db, channel, room, status="message_observed", name=title or room)
@@ -213,11 +212,53 @@ def apply_wechat_gugatool_roster_result(
             avatar_url=str(self_profile.get("avatar_url") or "").strip(),
         )
 
+    # 成员资料已写入当前事务再去掉等待标记，避免欢迎任务在头像落库前提前发送。
+    finish_group_refresh(int(channel.id), room)
+
     logger.info(
         "wechat ios roster applied",
         extra={"channel_id": channel.id, "chatroom_id": chatroom.id, "chatroom_created": created, "members_created": member_created, "roster_size": len(members)},
     )
     return {"updated": True, "chatroom_created": created, "member_created": member_created, "chatroom_id": int(chatroom.id)}
+
+
+def apply_wechat_gugatool_member_result(
+    db: Session,
+    channel: Channel,
+    *,
+    room_id: str,
+    member_wxid: str,
+    result: dict[str, Any],
+) -> bool:
+    """把单个成员资料写回群成员表。
+
+    新人入群时手机名册往往还是旧快照，按 wxid 查一次成员详情能立刻拿到头像；
+    结果晚到时也按成员维度更新，不影响其他成员。
+    """
+
+    payload = result.get("Data") if isinstance(result.get("Data"), dict) else result
+    if not isinstance(payload, dict) or not payload:
+        return False
+    wxid = str(payload.get("MemberWxid") or payload.get("Wxid") or member_wxid or "").strip()
+    room = str(room_id or payload.get("ChatRoomWxid") or "").strip()
+    if not wxid or not room:
+        return False
+    chatroom = db.scalar(
+        select(Chatroom).where(Chatroom.channel_id == channel.id, Chatroom.external_id == room)
+    )
+    if chatroom is None:
+        return False
+    profile = {
+        "wxid": wxid,
+        "name": str(payload.get("Name") or payload.get("NickName") or "").strip(),
+        "nickname": str(payload.get("NickName") or "").strip(),
+        "display_name": str(payload.get("DisplayName") or payload.get("RoomNickName") or "").strip(),
+        "remark": str(payload.get("Remark") or "").strip(),
+        "alias": str(payload.get("Alias") or "").strip(),
+        "avatar_url": public_avatar_url(payload),
+    }
+    _upsert_member(db, channel=channel, chatroom=chatroom, profile=profile, seen_at=now_shanghai())
+    return True
 
 
 def build_wechat_gugatool_chatroom_detail(db: Session, channel: Channel, chatroom: Chatroom) -> dict[str, Any]:
@@ -282,14 +323,17 @@ def _upsert_member(
     member.status = "active"
     member.last_synced_at = seen_at
     member.last_active_at = seen_at
+    previous_extra = _parse_json(member.extra_json)
+    avatar_url = str(profile.get("avatar_url") or "").strip()
     member.extra_json = json.dumps(
         {
-            # 名册及后续发言只更新当前资料，保留从系统入群消息取得的邀请关系。
-            **_parse_json(member.extra_json),
+            # 名册及后续发言只更新当前资料，保留从系统入群消息取得的邀请关系;
+            # 普通发言没有头像/备注时不能清掉名册已同步的资料。
+            **previous_extra,
             "source": "wechat_gugatool_group_roster",
-            "alias": str(profile.get("alias") or "") or None,
-            "remark": str(profile.get("remark") or "") or None,
-            "avatar_url": str(profile.get("avatar_url") or "") or None,
+            "alias": str(profile.get("alias") or "").strip() or previous_extra.get("alias"),
+            "remark": str(profile.get("remark") or "").strip() or previous_extra.get("remark"),
+            "avatar_url": avatar_url or previous_extra.get("avatar_url"),
         },
         ensure_ascii=False,
         sort_keys=True,

@@ -13,7 +13,7 @@ chat_types = ["group", "direct"]
 message_types = ["text", "quote"]
 priority = 85
 consume_policy = "stop"
-timeout_ms = 30000
+timeout_ms = 60000
 
 [matcher]
 commands = ["记需求", "记bug", "收需求", "需求列表", "清空需求", "研发分析", "小助手", "确认执行", "重新分析", "取消任务", "允许审批", "拒绝审批", "任务状态", "小助手帮助"]

@@ -460,6 +460,7 @@ def _read_messages(
             start_at=start_at,
             end_at=end_at,
             limit=config.max_messages_per_month,
+            include_quotes=True,
         )
         if str(batch.conversation_title or "").strip():
             room_name = str(batch.conversation_title).strip()

@@ -312,8 +312,8 @@ hr {{ border: 0; border-top: 1px solid #bcbcbc; margin: 10px 0 0; }}
 def render_card(view: Mapping[str, Any]) -> ScreenshotResult:
     """准备内嵌图片后只调用公共截图服务，插件不再管理浏览器和截图并发。"""
     async def prepare_images() -> tuple[str, str]:
-        # 两个公网资源并行下载，最多 3 秒资源预算加 7 秒截图预算，
-        # 保持在插件 12 秒执行时限内；下载失败沿用已有默认头像/背景规则。
+        # 两个公网资源并行下载，最多 3 秒资源预算加 12 秒截图预算，
+        # 保持在插件 20 秒执行时限内；Kitesurf 偶发慢启动时不至于降级成文字。
         avatar_uri, background_uri = await asyncio.gather(
             asyncio.to_thread(_avatar_data_uri, str(view.get("avatar_url") or "")),
             asyncio.to_thread(_background_data_uri, str(view.get("background_url") or "")),
@@ -326,5 +326,5 @@ def render_card(view: Mapping[str, Any]) -> ScreenshotResult:
     # 用较小视口配合整页截图，按实际内容高度出图，不留下原 1200px 视口的空白。
     return capture_screenshot(ScreenshotRequest(
         html=build_card_html(prepared), width=600, height=200,
-        full_page=True, format="png", timeout_seconds=7,
+        full_page=True, format="png", timeout_seconds=12,
     ))

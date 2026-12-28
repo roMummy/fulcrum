@@ -10,6 +10,7 @@ from app.services.wechat_gugatool_directory import (
     cached_group,
     clear_cache,
     finish_group_refresh,
+    group_refresh_pending,
     request_group_refresh,
     save_account_profile,
 )
@@ -43,9 +44,12 @@ def test_group_refresh_is_deduplicated_until_finished() -> None:
     clear_cache()
     assert request_group_refresh(1, "1@chatroom") is True
     assert request_group_refresh(1, "1@chatroom") is False
+    assert group_refresh_pending(1, "1@chatroom") is True
 
     finish_group_refresh(1, "1@chatroom")
+    assert group_refresh_pending(1, "1@chatroom") is False
     assert request_group_refresh(1, "1@chatroom") is True
+    clear_cache()
 
 
 def test_save_account_profile_updates_identity_and_display_name() -> None:

@@ -75,6 +75,8 @@ class PluginMatcher:
     keywords: tuple[str, ...] = ()
     require_mention: bool = False
     additional_command_fields: tuple[str, ...] = ()
+    # 命令后面直接跟参数（如“番号SSIS-406”）是否算命中；默认要求命令独立成词。
+    allow_attached_args: bool = False
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,7 @@ class PluginDispatchCandidate:
     commands: tuple[str, ...] = ()
     keywords: tuple[str, ...] = ()
     require_mention: bool = False
+    allow_attached_args: bool = False
     scope_status: str = "inherited"
     scope_enabled: bool | None = None
     scope_config_override_json: str | None = None
@@ -543,6 +546,7 @@ def build_static_dispatch_plan(
                 commands=matcher.commands,
                 keywords=matcher.keywords,
                 require_mention=matcher.require_mention,
+                allow_attached_args=matcher.allow_attached_args,
                 scope_status=scope_status,
                 scope_enabled=scope_enabled,
                 scope_config_override_json=_coerce_optional_text(getattr(scope, "config_override_json", None)),
@@ -1027,7 +1031,12 @@ def _resolve_effective_matcher(binding: BotPlugin, discovered: DiscoveredPlugin,
     # 明确保存的空列表表示清空关键词，不能再用默认关键词隐式补回。
     keywords = _normalize_text_tuple(config["keywords"]) if "keywords" in config else discovered.matcher.keywords
     require_mention = bool(config.get("require_mention", discovered.matcher.require_mention))
-    return PluginMatcher(commands=commands, keywords=keywords, require_mention=require_mention)
+    return PluginMatcher(
+        commands=commands,
+        keywords=keywords,
+        require_mention=require_mention,
+        allow_attached_args=discovered.matcher.allow_attached_args,
+    )
 
 
 def effective_plugin_commands(discovered: DiscoveredPlugin, config: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1064,6 +1073,16 @@ def _dynamic_match_candidate(
     effective_text = _strip_leading_mentions(message_text, mentioned_self=context.mentioned_self).strip()
     command_name = _extract_command_name(effective_text, context.command_prefix)
     command_hit = _command_matches(candidate.commands, command_name, effective_text, context.command_prefix)
+    attached_command = _resolve_attached_command(
+        candidate.commands,
+        effective_text,
+        context.command_prefix,
+        allow_unprefixed=candidate.allow_attached_args,
+    )
+    if attached_command:
+        # 命令与参数紧接时首词不是命令本身，必须收敛成真实命令，执行参数才能正确切分。
+        command_name = attached_command
+        command_hit = True
     matched_keyword = _find_keyword(candidate.keywords, effective_text)
     mention_ok = (not candidate.require_mention) or context.mentioned_self
 
@@ -1653,8 +1672,33 @@ def _build_auto_outbound_payloads(
 # 回复方式：plain 普通文本；quote 引用触发消息；mention @触发人；both 引用并 @。
 REPLY_MODES = ("plain", "quote", "mention", "both")
 # 由平台负责将回复意图适配到支持的渠道。
-REPLY_MODE_CHANNEL_TYPES = {"wechat_webridge", "wechat_ipad"}
+REPLY_MODE_CHANNEL_TYPES = {"wechat_webridge", "wechat_ipad", "wechat_gugatool"}
 DEFAULT_REPLY_MODE = "quote"
+# 回复方式和自动撤回一样属于平台公共发送策略，表单字段独立于插件 schema。
+REPLY_MODE_FORM_FIELD = "delivery__reply_mode"
+
+
+def normalize_reply_mode(value: Any) -> str:
+    """只接受已声明的回复方式；空值表示跟随渠道默认。"""
+
+    mode = str(value or "").strip().lower()
+    return mode if mode in REPLY_MODES else ""
+
+
+def merge_reply_mode_form(config: Mapping[str, Any], form: Mapping[str, Any]) -> dict[str, Any]:
+    """保存插件默认或本群覆盖里的回复方式；未提交该字段时保持现有设置。"""
+
+    merged = dict(config)
+    if REPLY_MODE_FORM_FIELD not in form:
+        return merged
+    raw = str(form.get(REPLY_MODE_FORM_FIELD) or "").strip().lower()
+    if raw and raw not in REPLY_MODES:
+        raise ValueError("回复方式不正确")
+    if raw:
+        merged["reply_mode"] = raw
+    else:
+        merged.pop("reply_mode", None)
+    return merged
 
 
 def _apply_reply_mode(
@@ -1680,6 +1724,8 @@ def _apply_reply_mode(
         return payloads
     message = context.normalized_event.get("message") if isinstance(context.normalized_event, Mapping) else None
     message = message if isinstance(message, Mapping) else {}
+    details = context.normalized_event.get("details") if isinstance(context.normalized_event, Mapping) else None
+    details = details if isinstance(details, Mapping) else {}
     quote_id = _coerce_optional_text(message.get("external_message_id"))
     sender_id = _coerce_optional_text(context.sender_id)
     for index, item in enumerate(payloads):
@@ -1691,6 +1737,24 @@ def _apply_reply_mode(
                 updated["reply_to_id"] = context.message_id
             if mode in ("mention", "both") and sender_id:
                 updated["at"] = sender_id
+                updated["content"] = f"@{message.get('sender_name') or sender_id} {updated.get('content') or ''}"
+            payloads[index] = updated
+            break
+        if context.channel_type == "wechat_gugatool":
+            # 手机端引用只认本地/服务端消息 ID;事件 UUID 不能当引用编号。
+            quote_local_id = _coerce_int(details.get("local_message_id"), 0)
+            quote_msg_svr_id = _coerce_int(details.get("server_message_id"), 0)
+            quoted = False
+            if mode in ("quote", "both") and (quote_local_id or quote_msg_svr_id):
+                if quote_local_id:
+                    updated["quote_local_id"] = quote_local_id
+                if quote_msg_svr_id:
+                    updated["quote_msg_svr_id"] = quote_msg_svr_id
+                quoted = True
+            if sender_id and (mode == "mention" or (mode == "both" and not quoted)):
+                updated["at"] = sender_id
+            elif mode == "both" and sender_id:
+                # send_quote 不能同时带 @,both 降级为引用 + 正文内联 @昵称。
                 updated["content"] = f"@{message.get('sender_name') or sender_id} {updated.get('content') or ''}"
             payloads[index] = updated
             break
@@ -2258,6 +2322,41 @@ def _extract_command_args(message_text: str, prefix: str, command_name: str | No
     return ""
 
 
+def _resolve_attached_command(
+    commands: tuple[str, ...],
+    message_text: str,
+    prefix: str,
+    *,
+    allow_unprefixed: bool,
+) -> str | None:
+    """命令后直接跟参数时返回完整命令名，否则返回 None。
+
+    显式 /、# 前缀沿用平台既有约定，命令后可以紧接任意参数；无前缀时只有插件在
+    [matcher] 里声明 allow_attached_args 才接受 ASCII 参数，避免中文聊天里的
+    “签到成功”这类语句误触命令。
+    """
+
+    raw = str(message_text or "").strip()
+    if not raw:
+        return None
+    prefixed = raw.startswith(_supported_command_prefixes(prefix))
+    if not prefixed and not allow_unprefixed:
+        return None
+    body = _strip_supported_command_prefix(raw, prefix)
+    ordered = sorted({item.strip() for item in commands if item and item.strip()}, key=len, reverse=True)
+    for command in ordered:
+        if not body.casefold().startswith(command.casefold()):
+            continue
+        remainder = body[len(command):]
+        # 命令独立成词时交给普通命令解析，这里只处理紧接参数的形式。
+        if not remainder or remainder[0].isspace():
+            continue
+        if not prefixed and not (remainder[0].isascii() and remainder[0].isalnum()):
+            continue
+        return command
+    return None
+
+
 def _command_matches(commands: tuple[str, ...], command_name: str | None, message_text: str, prefix: str) -> bool:
     if not commands:
         return False
@@ -2487,6 +2586,7 @@ def _build_matcher(parsed: dict[str, Any]) -> PluginMatcher:
         additional_command_fields=_normalize_text_tuple(matcher_block.get("additional_command_fields")),
         keywords=_normalize_text_tuple(matcher_block.get("keywords")),
         require_mention=bool(matcher_block.get("require_mention", False)),
+        allow_attached_args=bool(matcher_block.get("allow_attached_args", False)),
     )
 
 

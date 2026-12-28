@@ -5,6 +5,7 @@ from typing import Any, Mapping
 
 from app.services.plugin_runtime.registry import PluginConfigSchema, get_plugin_schema
 from app.services.plugin_auto_revoke import MAX_DELAY_SECONDS, auto_revoke_policy, merge_auto_revoke_form
+from app.services.plugin_directory import merge_reply_mode_form, normalize_reply_mode
 
 
 _TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -45,6 +46,12 @@ def dump_config_json(config: Mapping[str, Any]) -> str | None:
     return json.dumps(compact, ensure_ascii=False, sort_keys=True)
 
 
+def _merge_delivery_form(config: Mapping[str, Any], form: Mapping[str, Any]) -> dict[str, Any]:
+    """公共发送策略共用同一个表单入口：自动撤回和回复方式。"""
+
+    return merge_reply_mode_form(merge_auto_revoke_form(config, form), form)
+
+
 def deep_merge_config(base: Mapping[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
     merged = dict(base)
     for key, value in patch.items():
@@ -78,7 +85,12 @@ def build_plugin_config_view(
     schema = get_plugin_config_schema(plugin_code)
     normalized_raw = normalize_config_json(raw_config) or ""
     # 平台发送策略独立于插件 schema，每个插件都可配置，不要求插件重复声明能力。
-    delivery = {**auto_revoke_policy(parse_config_json(raw_config)), "maximum": MAX_DELAY_SECONDS}
+    config = parse_config_json(raw_config)
+    delivery = {
+        **auto_revoke_policy(config),
+        "maximum": MAX_DELAY_SECONDS,
+        "reply_mode": normalize_reply_mode(config.get("reply_mode")),
+    }
     if not schema:
         return {
             "mode": "json",
@@ -161,7 +173,7 @@ def merge_schema_config(
     if not schema:
         config = parse_config_json(fallback_config_json if fallback_config_json is not None else existing_config_json)
         result = PluginConfigMergeResult(
-            config_json=dump_config_json(merge_auto_revoke_form(config, submitted_form))
+            config_json=dump_config_json(_merge_delivery_form(config, submitted_form))
         )
         return _merge_proxy_fields(result, submitted_form)
 
@@ -181,7 +193,7 @@ def merge_schema_config(
             fallback.pop(field_name, None)
         selected = fallback if fallback_config_json else existing
         result = PluginConfigMergeResult(
-            config_json=dump_config_json(merge_auto_revoke_form(selected, submitted_form))
+            config_json=dump_config_json(_merge_delivery_form(selected, submitted_form))
         )
         return _merge_proxy_fields(result, submitted_form)
 
@@ -216,7 +228,7 @@ def merge_schema_config(
             merged[item.name] = parsed_value
 
     result = PluginConfigMergeResult(
-        config_json=dump_config_json(merge_auto_revoke_form(merged, submitted_form)),
+        config_json=dump_config_json(_merge_delivery_form(merged, submitted_form)),
         secret_patch=secret_patch,
         clear_secret_fields=tuple(clear_secret_fields),
     )

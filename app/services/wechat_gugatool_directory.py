@@ -19,11 +19,14 @@ from app.models.entities import Channel
 GROUP_TTL_SECONDS = 600
 NEGATIVE_TTL_SECONDS = 120
 REFRESH_TTL_SECONDS = 120
+# 新人入群后手机要过几秒才认得该成员；等待欢迎卡片头像时按这个周期重试详情查询。
+MEMBER_REFRESH_TTL_SECONDS = 6.0
 MAX_CACHE_ENTRIES = 4000
 
 _cache: dict[tuple[Any, ...], tuple[float, Any]] = {}
 _cache_lock = threading.Lock()
 _refresh_inflight: dict[tuple[int, str], float] = {}
+_member_refresh: dict[tuple[int, str, str], float] = {}
 
 
 def clear_cache() -> None:
@@ -32,6 +35,7 @@ def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
         _refresh_inflight.clear()
+        _member_refresh.clear()
 
 
 def _cache_get(key: tuple[Any, ...]) -> Any | None:
@@ -95,6 +99,37 @@ def request_group_refresh(channel_id: int, room_id: str) -> bool:
 def finish_group_refresh(channel_id: int, room_id: str) -> None:
     with _cache_lock:
         _refresh_inflight.pop((int(channel_id or 0), str(room_id or "").strip()), None)
+
+
+def group_refresh_pending(channel_id: int, room_id: str) -> bool:
+    """名册刷新命令尚未返回结果时为 True;超过去重窗口视为已结束。"""
+
+    room = str(room_id or "").strip()
+    if not room:
+        return False
+    key = (int(channel_id or 0), room)
+    with _cache_lock:
+        expires_at = _refresh_inflight.get(key, 0.0)
+        if expires_at <= time.monotonic():
+            _refresh_inflight.pop(key, None)
+            return False
+        return True
+
+
+def request_member_refresh(channel_id: int, room_id: str, member_id: str) -> bool:
+    """登记一次单成员资料查询;同一成员在重试周期内只允许下发一条命令。"""
+
+    room = str(room_id or "").strip()
+    member = str(member_id or "").strip()
+    if not room or not member:
+        return False
+    key = (int(channel_id or 0), room, member)
+    now = time.monotonic()
+    with _cache_lock:
+        if _member_refresh.get(key, 0.0) > now:
+            return False
+        _member_refresh[key] = now + MEMBER_REFRESH_TTL_SECONDS
+        return True
 
 
 def save_account_profile(channel: Channel, *, account_id: str, name: str, avatar_url: str) -> None:

@@ -2,7 +2,7 @@
 code = "message_sign"
 display_name = "群签到"
 plugin_type = "command"
-version = "2.1.2"
+version = "2.1.3"
 author = "abot"
 description = "群聊运势签到卡片、每日宜忌、经验等级、连续签到积分、当日排名和昨天补签。"
 default_enabled = false
@@ -14,7 +14,7 @@ chat_types = ["group"]
 message_types = ["text"]
 priority = 100
 consume_policy = "stop"
-timeout_ms = 12000
+timeout_ms = 20000
 
 [ai]
 # AI 调度声明：低风险，可由 AI 把“我要签到”改写成 /签到。

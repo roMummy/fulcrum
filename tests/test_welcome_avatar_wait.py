@@ -283,3 +283,47 @@ def test_member_leaving_while_avatar_syncs_is_not_welcomed_later(case):
     assert async_workers._run_single_job() is True
     assert case.refresh().status == 'completed'
     assert case.sent == [], '不能再欢迎已经退群的新成员'
+
+
+def test_gugatool_welcome_waits_for_member_avatar_within_fixed_window(env):
+    """咕嘎新人头像要等手机认得新成员；窗口内持续等待并按周期重试成员详情。"""
+
+    from app.services import wechat_gugatool_directory as directory
+
+    directory.clear_cache()
+    env.channel.channel_type = 'wechat_gugatool'
+    env.conversation.channel_type = 'wechat_gugatool'
+    save_state(env.room, 'member_change', enabled=True, config={
+        'card_enabled': True, 'card_thumb_source': 'member_avatar', 'card_url': 'https://example.test/rules'})
+    now = now_shanghai()
+    event = _join_event()
+    payload = {'channel_id': env.channel.id, 'conversation_id': env.conversation.id, 'normalized_event': event}
+
+    assert member_change.welcome_avatar_retry_at(
+        env.db, payload, queued_at=now, now=now) == now + member_change.WELCOME_AVATAR_RECHECK
+    detail_jobs = [job for job in env.db.scalars(select(TaskJob)).all()
+                   if 'get_chatroom_member_detail' in (job.payload_json or '')]
+    assert len(detail_jobs) == 1
+    # 重试周期内不重复下发，避免每次让出队列都打手机。
+    member_change.welcome_avatar_retry_at(env.db, payload, queued_at=now, now=now + timedelta(seconds=1))
+    assert len([job for job in env.db.scalars(select(TaskJob)).all()
+                if 'get_chatroom_member_detail' in (job.payload_json or '')]) == 1
+    expired = now - member_change.WELCOME_AVATAR_GUGATOOL_MAX_WAIT - timedelta(seconds=1)
+    assert member_change.welcome_avatar_retry_at(env.db, payload, queued_at=expired, now=now) is None
+    directory.clear_cache()
+
+
+def test_gugatool_member_detail_result_saves_avatar(env):
+    """成员详情回报要按 wxid 补头像，并丢弃手机本地回环地址。"""
+
+    from app.services.wechat_gugatool_chatrooms import apply_wechat_gugatool_member_result
+
+    result = {'Data': {
+        'ChatRoomWxid': env.room.external_id, 'MemberWxid': 'wxid_a', 'DisplayName': '小明', 'NickName': '小明',
+        'HeadImgUrl': AVATAR, 'AvatarDownloadURL': 'http://127.0.0.1:19090/api/v1/Tools/DownloadFile?Name=a.png',
+    }}
+    assert apply_wechat_gugatool_member_result(
+        env.db, env.channel, room_id=env.room.external_id, member_wxid='wxid_a', result=result)
+    env.db.commit()
+    member = env.db.scalar(select(ChatroomMember).where(ChatroomMember.member_external_id == 'wxid_a'))
+    assert member is not None and json.loads(member.extra_json)['avatar_url'] == AVATAR

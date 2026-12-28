@@ -32,6 +32,7 @@ TARGET_PLUGIN_CODES = {
     "chat_personality_book",
     "codex_reset",
     "codex_quota_allocator",
+    "codex_reset",
     "daily_news",
     "daily_ranking",
     "dify",
@@ -49,6 +50,7 @@ TARGET_PLUGIN_CODES = {
     "guess_song",
     "image_source_search",
     "jd_sign_token",
+    "link_parser",
     "lucky_pot",
     "maibot_adapter",
     "member_context",
@@ -186,6 +188,7 @@ def _validate_python_entry(plugin_code: str, entrypoint_path: Path, errors: list
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             allowed_internal = {
                 f"plugins.{plugin_code}.service",
+                f"plugins.{plugin_code}.models",
                 f"plugins.{plugin_code}.client",
                 f"plugins.{plugin_code}.state",
                 f"plugins.{plugin_code}.notifications",

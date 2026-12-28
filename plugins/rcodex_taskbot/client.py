@@ -10,7 +10,13 @@ from app.services.plugin_runtime.http_client import PluginHttpClient, PluginHttp
 
 
 VALID_BOT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
-DEFAULT_TIMEOUT_SECONDS = 15.0
+# 需求汇总请求可能携带数十 KB 上下文，跨国 Cloudflare 链路下 5 秒连接超时
+# 偏紧，容易出现「连接 rCodex 超时」；总时限需覆盖网关排队与响应时间。
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 15.0
+DEFAULT_TIMEOUT_SECONDS = 30.0
+# rCodex 网关通常挂在 Cloudflare 后面，默认的 Python-urllib User-Agent 会被
+# Cloudflare Error 1010（browser_signature_banned）直接拦截为 403。
+DEFAULT_USER_AGENT = "Fulcrum-RCodexTaskBot/1.0"
 
 
 class RCodexTaskBotError(RuntimeError):
@@ -190,6 +196,7 @@ class RCodexTaskBotClient:
         headers = {
             "Authorization": f"Bearer {self.hook_token}",
             "Accept": "application/json",
+            "User-Agent": DEFAULT_USER_AGENT,
         }
         if extra_headers:
             headers.update(extra_headers)
@@ -200,7 +207,7 @@ class RCodexTaskBotClient:
                 url,
                 headers=headers,
                 json_body=json_body,
-                connect_timeout_seconds=5.0,
+                connect_timeout_seconds=DEFAULT_CONNECT_TIMEOUT_SECONDS,
                 total_timeout_seconds=self.timeout_seconds,
                 retry_count=1 if method == "GET" else 0,
             )

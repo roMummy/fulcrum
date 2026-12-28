@@ -391,14 +391,19 @@ def _video_replies(client: PluginHttpClient, media: dict[str, Any], mode: str, t
         # 平台视频回复必须带封面;没有封面或视频下载失败就回退卡片。
         if video and cover:
             return [video_reply(video_base64=_b64(video), cover_base64=_b64(cover), play_length=round(duration))]
-    return [
-        link_reply(
-            url=media.get("page_url") or url,
-            title=author or "抖音作品",
-            description=title,
-            thumb_url=cover_url if cover_url.startswith("http") else "",
-        )
-    ]
+    return [_link_card(media, title=author or "抖音作品", description=title)]
+
+
+def _link_card(media: dict[str, Any], *, title: str, description: str) -> dict[str, Any]:
+    cover_url = str(media.get("cover") or "")
+    # 卡片用播放直链:点开即可播放。作品页(www.douyin.com/video/{id}) 没有服务端渲染内容,
+    # 全靠前端 JS 拉数据,微信内置浏览器里经常是白屏,所以只作为没有播放地址时的兜底。
+    return link_reply(
+        url=str(media.get("url") or media.get("page_url") or "").strip(),
+        title=title,
+        description=description,
+        thumb_url=cover_url if cover_url.startswith("http") else "",
+    )
 
 
 # ---------------------------------------------------------------- 下载与图片处理

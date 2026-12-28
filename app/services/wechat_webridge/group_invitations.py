@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from datetime import datetime
 from typing import Any
@@ -39,6 +40,7 @@ from .contract import as_object, text
 logger = get_logger(__name__)
 
 RELATED_TYPE = "webridge_group_invitation"
+INBOX_CHANNEL_TYPES = ("wechat_webridge", "wechat_gugatool")
 CMD_GET_INVITATION = "get_group_invitation"
 CMD_ACCEPT_INVITATION = "accept_group_invitation"
 
@@ -47,6 +49,8 @@ INVITE_URL_PATH = "/cgi-bin/mmsupport-bin/addchatroombyinvite"
 UINT64_MAX = (1 << 64) - 1
 
 _UINT64_RE = re.compile(r"^[1-9][0-9]{0,19}$")
+# 咕嘎助手事件 ID 是 UUID（或本地/服务端数字 ID），入参/出参只允许安全字符。
+_GUGATOOL_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _CDATA_RE = re.compile(r"^\s*<!\[CDATA\[(.*?)\]\]>\s*$", re.DOTALL)
 _XML_TAG_CACHE: dict[str, re.Pattern[str]] = {}
 
@@ -78,7 +82,7 @@ STATUS_META: dict[str, tuple[str, str]] = {
     "unknown": ("结果待核实", "warning"),
 }
 
-_SENSITIVE_RESULT_KEYS = frozenset({"url", "invite_url", "app_msg_url", "ticket", "raw_url"})
+_SENSITIVE_RESULT_KEYS = frozenset({"url", "invite_url", "app_msg_url", "ticket", "raw_url", "raw_xml", "xml", "rawxml"})
 
 
 class InvitationActionError(ValueError):
@@ -125,6 +129,14 @@ def is_valid_message_id(value: Any) -> bool:
     return int(value) <= UINT64_MAX
 
 
+def is_valid_invitation_message_id(value: Any, channel_type: str = "wechat_webridge") -> bool:
+    """按渠道校验邀请消息 ID：微桥仍要求 uint64；咕嘎助手允许 UUID / 数字等安全 ID。"""
+
+    if channel_type == "wechat_gugatool":
+        return isinstance(value, str) and bool(_GUGATOOL_MESSAGE_ID_RE.match(value))
+    return is_valid_message_id(value)
+
+
 def is_group_invitation_url(url: str) -> bool:
     """精确校验微信入群邀请链接：https://support.weixin.qq.com/cgi-bin/mmsupport-bin/addchatroombyinvite。"""
 
@@ -143,9 +155,35 @@ def is_group_invitation_url(url: str) -> bool:
     )
 
 
-def channel_owner_account_id(channel: Channel) -> str:
-    """读取微桥渠道当前已注册登录的微信账号 ID。"""
+def channel_label(channel_or_type: Any) -> str:
+    """收件箱面向用户的渠道称呼；未知渠道沿用微桥旧文案保持兼容。"""
 
+    ctype = channel_or_type if isinstance(channel_or_type, str) else str(getattr(channel_or_type, "channel_type", "") or "")
+    return "咕嘎助手" if ctype == "wechat_gugatool" else "微桥"
+
+
+def inbox_url_prefix(channel_or_type: Any) -> str:
+    ctype = channel_or_type if isinstance(channel_or_type, str) else str(getattr(channel_or_type, "channel_type", "") or "")
+    return "wechat-gugatool" if ctype == "wechat_gugatool" else "wechat-webridge"
+
+
+def _runtime_snapshot(channel: Channel) -> dict[str, Any]:
+    try:
+        runtime = json.loads(channel.runtime_info_json or "{}")
+    except (TypeError, ValueError):
+        runtime = {}
+    return runtime if isinstance(runtime, dict) else {}
+
+
+def channel_owner_account_id(channel: Channel) -> str:
+    """读取渠道当前已注册登录的微信账号 ID（微桥 / 咕嘎助手 Agent）。"""
+
+    if channel.channel_type == "wechat_gugatool":
+        runtime = _runtime_snapshot(channel)
+        guga = runtime.get("guga_agent") if isinstance(runtime.get("guga_agent"), dict) else {}
+        profile = runtime.get("account_profile") if isinstance(runtime.get("account_profile"), dict) else {}
+        connection = runtime.get("account_connection") if isinstance(runtime.get("account_connection"), dict) else {}
+        return text(guga.get("account_id") or profile.get("account_id") or connection.get("account_id"))[:128]
     bridge = service._runtime(channel).get("webridge")
     if not isinstance(bridge, dict):
         return ""
@@ -153,8 +191,15 @@ def channel_owner_account_id(channel: Channel) -> str:
 
 
 def channel_capabilities(channel: Channel) -> set[str]:
-    """读取微桥渠道最近一次注册上报的能力集合。"""
+    """读取渠道最近一次注册/上报的能力集合（微桥 capabilities / 咕嘎助手 Agent capabilities）。"""
 
+    if channel.channel_type == "wechat_gugatool":
+        runtime = _runtime_snapshot(channel)
+        agent = runtime.get("guga_agent") if isinstance(runtime.get("guga_agent"), dict) else {}
+        raw = agent.get("capabilities")
+        if not isinstance(raw, list):
+            return set()
+        return {text(item) for item in raw if text(item)}
     bridge = service._runtime(channel).get("webridge")
     if not isinstance(bridge, dict):
         return set()
@@ -206,6 +251,8 @@ def observe_inbound_event(
     调用方负责提交事务；本函数绝不落库或打日志原始含 ticket 的 URL。
     """
 
+    if channel.channel_type not in INBOX_CHANNEL_TYPES:
+        return None
     if str(conversation.chat_type or "") != "direct":
         return None
     if str(conversation.external_id or "").endswith("@chatroom"):
@@ -227,27 +274,39 @@ def observe_inbound_event(
     msg_type = text(message.get("message_type")).lower()
     msg_subtype = text(details.get("msg_subtype")).lower()
     xml_source = str(details.get("content_xml") or message.get("content") or "")
+    appmsg = as_object(details.get("appmsg"))
     if app_msg_type is None and raw_msg_type == 49:
-        app_msg_type = _int_or_none(_xml_tag_text(xml_source, "type"))
+        app_msg_type = _int_or_none(appmsg.get("type")) or _int_or_none(_xml_tag_text(xml_source, "type"))
 
     is_link_card = (raw_msg_type == 49 and app_msg_type == 5) or (
         msg_type == "link" and msg_subtype == "link"
     )
+    if not is_link_card and channel.channel_type == "wechat_gugatool" and raw_msg_type == 49:
+        # 咕嘎助手把 appmsg 49/5 归一为 message_type=link + details.appmsg.kind=link。
+        is_link_card = msg_type == "link" or text(appmsg.get("kind")).lower() == "link"
     if not is_link_card:
         return None
 
     media = as_object(details.get("media"))
-    invite_url = strip_cdata(media.get("app_msg_url")) or _xml_tag_text(xml_source, "url")
+    invite_url = (
+        strip_cdata(media.get("app_msg_url"))
+        or _xml_tag_text(xml_source, "url")
+        or strip_cdata(appmsg.get("url"))
+    )
     if not is_group_invitation_url(invite_url):
         return None
 
     raw_message_id = message.get("external_message_id")
     message_id = str(raw_message_id).strip() if raw_message_id is not None else ""
-    if not is_valid_message_id(message_id):
+    if not is_valid_invitation_message_id(message_id, channel.channel_type):
         return None
 
-    card_title = (strip_cdata(details.get("app_msg_title")) or _xml_tag_text(xml_source, "title"))[:255]
-    card_desc = (strip_cdata(details.get("app_msg_desc")) or _xml_tag_text(xml_source, "des"))[:512]
+    card_title = (
+        strip_cdata(details.get("app_msg_title")) or _xml_tag_text(xml_source, "title") or strip_cdata(appmsg.get("title"))
+    )[:255]
+    card_desc = (
+        strip_cdata(details.get("app_msg_desc")) or _xml_tag_text(xml_source, "des") or strip_cdata(appmsg.get("description"))
+    )[:512]
     inviter_name = text(message.get("sender_name"))[:255] or None
     if (not inviter_name or inviter_name == sender_id) and sender_id:
         contact = db.scalar(
@@ -363,18 +422,24 @@ def invitation_disabled_reason(
     online: bool,
     supports_accept: bool,
     can_accept: bool,
+    channel_type: str = "wechat_webridge",
 ) -> str:
     """统一计算不可点击「同意加入」的中文原因，供收件箱与消息中心共同消费。"""
 
     if row.status in ("querying", "accepting", "joined", "already_joined") or can_accept:
         return ""
+    label = channel_label(channel_type)
     if not can_edit:
         return "当前为只读权限，无操作权限"
     if not enabled:
-        return "微桥账号已停用"
+        return f"{label}账号已停用"
     if not has_owner or not online:
+        if channel_type == "wechat_gugatool":
+            return f"{label}当前离线，请恢复连接后再试"
         return "微桥设备当前离线，请恢复连接后再试"
     if not supports_accept:
+        if channel_type == "wechat_gugatool":
+            return f"{label}版本暂不支持远程同意，请升级重连"
         return "微桥版本暂不支持远程同意，请升级重连"
     if row.status in ("accepted", "unknown") or row.request_submitted:
         return "已发起同意，请点击刷新状态核实"
@@ -428,9 +493,9 @@ def lookup_for_messages(
     *,
     can_edit: bool = False,
 ) -> dict[int, dict[str, Any]]:
-    """为消息中心的一页私聊消息批量关联微桥入群邀请记录（单次 SQL，严禁 N+1）。"""
+    """为消息中心的一页私聊消息批量关联入群邀请记录（微桥 / 咕嘎助手，单次 SQL，严禁 N+1）。"""
 
-    if channel is None or channel.channel_type != "wechat_webridge" or not messages:
+    if channel is None or channel.channel_type not in INBOX_CHANNEL_TYPES or not messages:
         return {}
     owner = channel_owner_account_id(channel)
     if not owner:
@@ -439,7 +504,7 @@ def lookup_for_messages(
     ext_to_msg_ids: dict[str, list[int]] = {}
     for msg in messages:
         ext_id = str(getattr(msg, "external_message_id", None) or "").strip()
-        if is_valid_message_id(ext_id):
+        if is_valid_invitation_message_id(ext_id, channel.channel_type):
             ext_to_msg_ids.setdefault(ext_id, []).append(int(msg.id))
     if not ext_to_msg_ids:
         return {}
@@ -462,7 +527,13 @@ def lookup_for_messages(
 
     # 若当前页存在进行中邀请，顺带触发一次超时回收，避免离线场景卡片长期停在提交中/查询中。
     if any(rec.status in ("querying", "accepting") for rec in records):
-        if service.reap_stale_commands(db, channel) > 0:
+        if channel.channel_type == "wechat_gugatool":
+            from app.services.guga_agent import service as guga_service
+
+            reaped = guga_service.reap_stale_commands(db, channel)
+        else:
+            reaped = service.reap_stale_commands(db, channel)
+        if reaped > 0:
             db.commit()
             records = _query_records()
 
@@ -486,6 +557,7 @@ def lookup_for_messages(
     supports_accept = CMD_ACCEPT_INVITATION in caps
     supports_query = CMD_GET_INVITATION in caps
     cid = int(channel.id)
+    url_prefix = inbox_url_prefix(channel.channel_type)
 
     result: dict[int, dict[str, Any]] = {}
     for rec in records:
@@ -510,6 +582,7 @@ def lookup_for_messages(
             online=online,
             supports_accept=supports_accept,
             can_accept=can_accept,
+            channel_type=channel.channel_type,
         )
         room_db_id = room_lookup.get(rec.room_id) if rec.room_id else None
         chatroom_url = f"/channels/{cid}/chatrooms/{room_db_id}" if room_db_id else ""
@@ -533,8 +606,8 @@ def lookup_for_messages(
             "disabled_reason": disabled_reason,
             "chatroom_url": chatroom_url,
             "inbox_url": f"/chatrooms/invitations?channel_id={cid}",
-            "accept_url": f"/channels/{cid}/wechat-webridge/invitations/{int(rec.id)}/accept",
-            "query_url": f"/channels/{cid}/wechat-webridge/invitations/{int(rec.id)}/query",
+            "accept_url": f"/channels/{cid}/{url_prefix}/invitations/{int(rec.id)}/accept",
+            "query_url": f"/channels/{cid}/{url_prefix}/invitations/{int(rec.id)}/query",
             "updated_at": rec.updated_at.isoformat() if rec.updated_at else "",
         }
         for msg_id in ext_to_msg_ids.get(rec.message_id, ()):
@@ -543,7 +616,7 @@ def lookup_for_messages(
 
 
 def active_webridge_channels(db: Session, tenant_id: int) -> list[Channel]:
-    """查询当前租户下所有未删除的微桥渠道。"""
+    """查询当前租户下所有未删除、支持入群邀请收件箱的渠道（微桥 / 咕嘎助手）。"""
 
     return list(
         db.scalars(
@@ -552,7 +625,7 @@ def active_webridge_channels(db: Session, tenant_id: int) -> list[Channel]:
             .where(
                 Channel.tenant_id == tenant_id,
                 Bot.tenant_id == tenant_id,
-                Channel.channel_type == "wechat_webridge",
+                Channel.channel_type.in_(INBOX_CHANNEL_TYPES),
                 Channel.deleted_at.is_(None),
                 Bot.deleted_at.is_(None),
             )
@@ -613,7 +686,8 @@ def build_invitations_page(
         enabled = bool(ch.is_enabled and ch.bot is not None and ch.bot.is_enabled)
         item = {
             "id": int(ch.id),
-            "name": ch.name or f"微桥 #{ch.id}",
+            "name": ch.name or f"{channel_label(ch.channel_type)} #{ch.id}",
+            "channel_type": str(ch.channel_type or ""),
             "online": online,
             "enabled": enabled,
             "usable": enabled and online and bool(owner),
@@ -716,10 +790,13 @@ def build_invitations_page(
             channel_usable=bool(ch_info.get("usable")),
             supports_accept=bool(ch_info.get("supports_accept")),
         )
+        channel_type = str(ch_info.get("channel_type") or "wechat_webridge")
+        url_prefix = inbox_url_prefix(channel_type)
         rows.append({
             "id": int(rec.id),
             "channel_id": int(rec.channel_id),
-            "channel_name": ch_info.get("name", f"微桥 #{rec.channel_id}"),
+            "channel_type": channel_type,
+            "channel_name": ch_info.get("name", f"{channel_label(channel_type)} #{rec.channel_id}"),
             "message_id": rec.message_id,
             "inviter_external_id": rec.inviter_external_id,
             "inviter_name": rec.inviter_name or rec.inviter_external_id,
@@ -741,6 +818,8 @@ def build_invitations_page(
             "accepted_at": rec.accepted_at,
             "can_query": can_query,
             "can_accept": can_accept,
+            "query_url": f"/channels/{int(rec.channel_id)}/{url_prefix}/invitations/{int(rec.id)}/query",
+            "accept_url": f"/channels/{int(rec.channel_id)}/{url_prefix}/invitations/{int(rec.id)}/accept",
             "disabled_reason": invitation_disabled_reason(
                 rec,
                 can_edit=can_edit,
@@ -749,6 +828,7 @@ def build_invitations_page(
                 online=bool(ch_info.get("online")),
                 supports_accept=bool(ch_info.get("supports_accept")),
                 can_accept=can_accept,
+                channel_type=channel_type,
             ),
         })
 
@@ -795,20 +875,21 @@ def enqueue_invitation_action(
             Channel.id == channel_id,
             Channel.tenant_id == tenant_id,
             Bot.tenant_id == tenant_id,
-            Channel.channel_type == "wechat_webridge",
+            Channel.channel_type.in_(INBOX_CHANNEL_TYPES),
             Channel.deleted_at.is_(None),
             Bot.deleted_at.is_(None),
         )
         .with_for_update()
     )
     if channel is None:
-        raise InvitationActionError(404, "未找到对应的微桥渠道")
+        raise InvitationActionError(404, "未找到对应的账号渠道")
+    label = channel_label(channel.channel_type)
     if not channel.is_enabled or channel.bot is None or not channel.bot.is_enabled:
-        raise InvitationActionError(400, "当前微桥账号已停用，无法执行操作")
+        raise InvitationActionError(400, f"当前{label}账号已停用，无法执行操作")
 
     owner = channel_owner_account_id(channel)
     if not owner:
-        raise InvitationActionError(400, "微桥设备尚未完成账号注册，请稍后重试")
+        raise InvitationActionError(400, f"{label}设备尚未完成账号注册，请稍后重试")
 
     row = db.scalar(
         select(WebridgeGroupInvitation)
@@ -824,12 +905,18 @@ def enqueue_invitation_action(
         raise InvitationActionError(404, "当前账号下未找到该入群邀请")
 
     if not channel_is_online(channel):
+        if channel.channel_type == "wechat_gugatool":
+            raise InvitationActionError(400, "咕嘎助手当前离线，请恢复连接后再操作")
         raise InvitationActionError(400, "微桥设备当前离线，请恢复连接后再操作")
     caps = channel_capabilities(channel)
     if command_name not in caps:
-        label = "查询入群邀请" if action == "query" else "同意入群邀请"
-        raise InvitationActionError(400, f"设备未声明{label}能力，请更新并重新连接微桥")
-    if not is_valid_message_id(row.message_id):
+        action_label = "查询入群邀请" if action == "query" else "同意入群邀请"
+        if channel.channel_type == "wechat_gugatool":
+            raise InvitationActionError(400, f"手机端未声明{action_label}能力，请更新并重新连接咕嘎助手")
+        raise InvitationActionError(400, f"设备未声明{action_label}能力，请更新并重新连接微桥")
+    if not is_valid_invitation_message_id(row.message_id, channel.channel_type):
+        if channel.channel_type == "wechat_gugatool":
+            raise InvitationActionError(400, "邀请消息编号无效，无法下发命令")
         raise InvitationActionError(400, "邀请消息编号无效，无法向微桥下发命令")
 
     if action == "query":
@@ -842,13 +929,21 @@ def enqueue_invitation_action(
             raise InvitationActionError(409, "当前邀请状态不支持同意加入")
 
     # 协议硬约束：仅传 {"message_id": "<uint64 十进制字符串>"}，严禁数字型或附带 URL/ticket。
-    job = service.enqueue_command(
-        db,
-        channel,
-        command_name=command_name,
-        args={"message_id": str(row.message_id)},
-        priority=105,
-    )
+    if channel.channel_type == "wechat_gugatool":
+        from app.services.guga_agent import service as guga_service
+
+        job = guga_service.enqueue_command(
+            db, channel, command_name=command_name,
+            params={"message_id": str(row.message_id)}, priority=105, purpose="group_invitation",
+        )
+    else:
+        job = service.enqueue_command(
+            db,
+            channel,
+            command_name=command_name,
+            args={"message_id": str(row.message_id)},
+            priority=105,
+        )
     job.max_attempts = 1
     job.related_type = RELATED_TYPE
     job.related_id = int(row.id)
@@ -949,11 +1044,15 @@ def handle_command_result(
         if membership_verified:
             row.membership_verified = True
 
+        # 微桥/咕嘎助手手机端同意成功后可能返回 status=accepted + membership_verified=true，
+        # 或带 already_joined=true；只要成员身份已核实就应直接落为已入群。
         confirmed_joined = outer_ok and inner_ok and (
-            (biz_status == "joined" and membership_verified) or biz_status == "already_joined"
+            ((biz_status in ("joined", "accepted", "already_joined")) and membership_verified)
+            or biz_status == "already_joined"
         )
         if confirmed_joined:
-            row.status = "already_joined" if biz_status == "already_joined" else "joined"
+            already_joined = biz_status == "already_joined" or inner.get("already_joined") is True
+            row.status = "already_joined" if already_joined else "joined"
             row.membership_verified = True
             if command_type == CMD_ACCEPT_INVITATION or row.accepted_at is None:
                 row.accepted_at = now
@@ -1090,7 +1189,8 @@ def handle_command_timeout(db: Session, channel: Channel, job: TaskJob) -> None:
     if row is None or row.active_job_id != job.id:
         return
     data = parse_job_payload(job)
-    command_type = text(as_object(data.get("command")).get("type"))
+    command = as_object(data.get("command"))
+    command_type = text(command.get("type") or command.get("command_name"))
     row.active_job_id = None
     row.checked_at = now_shanghai()
     row.error_code = "COMMAND_TIMEOUT"

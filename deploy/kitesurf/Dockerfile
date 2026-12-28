@@ -24,6 +24,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global pnpm@9.15.4
 COPY --from=builder --chown=node:node /opt/kitesurf /opt/kitesurf
+# 上游 CJK 子集不含 Hangul，韩文团名会渲染成方框。这里换成同一版本的
+# Noto Sans CJK SC 全量字符子集（补齐韩文音节），字体仍走引擎自己的
+# 字体加载与 OFL 授权，不额外引入运行时依赖。
+COPY --chown=node:node deploy/kitesurf/fonts/NotoSansCJKsc-Regular.woff2 /opt/kitesurf/packages/engine/public/fonts/NotoSansCJKsc-Regular.woff2
+COPY --chown=node:node deploy/kitesurf/fonts/NotoSansCJKsc-Regular.shaping.otf /opt/kitesurf/packages/engine/public/fonts/NotoSansCJKsc-Regular.shaping.otf
 # 上游 local 环境还绑定开发测试用的 fixtures Worker；独立截图服务使用专用配置，
 # 保留公开网络限制、动态 Worker 加载和字体资源，不依赖未启动的测试或 tracing 服务。
 COPY --chown=node:node deploy/kitesurf/wrangler.fulcrum.jsonc /opt/kitesurf/packages/engine/wrangler.fulcrum.jsonc
