@@ -250,7 +250,7 @@ def test_scheduled_action_queues_initial_summary_and_saves_state(monkeypatch: py
     monkeypatch.setattr(service, "enqueue_outbound_jobs_by_conversation", fake_enqueue)
     context = PluginExecutionContext(tenant_id=1, binding_id=7, bot_id=3)
     request = PluginExecutionRequest(
-        action=service.SCHEDULE_ACTION_KEY, config={},
+        action=service.SCHEDULE_ACTION_KEY, config={"gemini_auto_push_enabled": False},
         payload={}, context=context,
     )
     result = service.execute_scheduled_action(FakeDB(), request)
@@ -326,3 +326,208 @@ def test_group_chat_rejects_personal_subscription():
     )
     result = plugin.execute_message_action(FakeDB(), request)
     assert "私聊" in result.output["reply_text"]
+
+
+def _gemini_status(*, claim: float = 0.5248, active_watch=None, scheduled_reset=None) -> dict:
+    return {
+        "meta": {"generated_at": "2026-12-30T02:07:24.831Z"},
+        "data": {
+            "latest_reset": {
+                "id": "2137657618319728735",
+                "kind": "reset",
+                "reset_type": "full",
+                "scope": "all",
+                "announced_at": "2026-12-28T21:11:06.000Z",
+                "text": "Resetting Gemini quota again for all Antigravity users without changing weekly refresh time!",
+                "localized_text": "再次为所有 Antigravity 用户重置 Gemini 配额，且不改变每周刷新时间！",
+                "translation_status": "translated",
+                "verification": "provisional",
+                "source": {
+                    "type": "x_post",
+                    "author": "_mohansolo",
+                    "url": "https://x.com/_mohansolo/status/2137657618319728735",
+                },
+            },
+            "active_watch": active_watch,
+            "scheduled_reset": scheduled_reset,
+            "forecast": {
+                "claim": claim, "mode": "week", "days": 7, "bound_days": 7,
+                "by": "2027-01-06T02:07:24.831Z",
+            },
+            "checked_at": "2026-12-30T02:06:54.862Z",
+            "stats": {
+                "total": 21,
+                "last_reset_at": "2026-12-28T21:11:06.000Z",
+                "days_since_last": 1,
+                "avg_interval_days": 11.1,
+                "longest_wait_days": 44,
+            },
+        },
+    }
+
+
+def _gemini_resets() -> dict:
+    return {
+        "data": [
+            {
+                "id": "2137657618319728735", "kind": "reset", "reset_type": "full",
+                "scope": "all", "announced_at": "2026-12-28T21:11:06.000Z",
+                "text": "Resetting Gemini quota again for all Antigravity users without changing weekly refresh time!",
+                "verification": "provisional",
+                "source": {"url": "https://x.com/_mohansolo/status/2137657618319728735"},
+            },
+            {
+                "id": "2136233307503525904", "kind": "reset", "reset_type": "full",
+                "scope": "all", "announced_at": "2026-12-24T22:51:24.000Z",
+                "text": "Santa is in town with gifts, resetting Gemini quota on Antigravity.",
+                "verification": "provisional",
+                "source": {"url": "https://x.com/_mohansolo/status/2136233307503525904"},
+            },
+            {
+                "id": "policy-1", "kind": "policy", "reset_type": None,
+                "scope": "paid plans", "announced_at": "2026-11-20T18:38:40.000Z",
+                "text": "We are rolling out a change to increase cache hit rate on Neon.",
+                "verification": "curated",
+                "source": {"url": "https://x.com/_mohansolo/status/policy-1"},
+            },
+        ]
+    }
+
+
+def _gemini_snapshot(**kwargs):
+    return service.snapshot_from_gemini_payload(_gemini_status(**kwargs), _gemini_resets())
+
+
+def test_gemini_snapshot_and_report_format():
+    snap = _gemini_snapshot(
+        active_watch={"level": "strong", "reset_type": "full", "expires_at": "2026-12-31T00:00:00Z"},
+        scheduled_reset={"scheduled_for": "2027-01-01T00:00:00Z", "reset_type": "full", "status": "pending"},
+    )
+    assert snap.provider == service.PROVIDER_GEMINI
+    assert snap.prob_week == 52
+    assert snap.reset_count == 21
+    assert snap.age_days == 1.0
+    assert snap.avg_interval_days == 11.1
+    assert snap.timeline_events[0]["id"] == "2137657618319728735"
+    assert snap.active_watch and snap.scheduled_reset
+    text = service.format_gemini_report(snap, _config())
+    assert "Gemini重置速报" in text
+    assert "🔮 未来 7 天重置概率：52%" in text
+    assert "⏳ 预测截止 2027-01-06 10:07" in text
+    assert "📝 最近重置 12-29 05:11，1.0 天前" in text
+    assert "👀 活跃观察：强信号 · 全量重置" in text
+    assert "📅 已公告计划：2027-01-01 08:00 · 全量重置（待确认）" in text
+    assert "📊 累计 21 次 · 距上次 1.0 天 · 平均间隔 11.1 天" in text
+    assert "https://gemini-resets.com/" in text
+    assert "数据来自 Gemini Resets（CC BY 4.0）" in text
+
+
+def test_gemini_command_reply_uses_gemini_fetcher(monkeypatch: pytest.MonkeyPatch):
+    def _fail(_cfg):
+        raise AssertionError("codex fetcher should not be used for gemini command")
+
+    monkeypatch.setattr(service, "fetch_snapshot", _fail)
+    monkeypatch.setattr(service, "fetch_gemini_snapshot", lambda _cfg: _gemini_snapshot())
+    result = plugin.execute_message_action(None, PluginExecutionRequest(
+        action="execute", config={}, payload={"command_name": "gemini重置", "content": "gemini重置"}, context=None,
+    ))
+    text = result.output["reply_text"]
+    assert "Gemini重置速报" in text
+    assert "🔮 未来 7 天重置概率：52%" in text
+    assert "✅ 全量重置" in text
+    assert "💬 译文 再次为所有 Antigravity 用户重置 Gemini 配额，且不改变每周刷新时间！" in text
+    assert "数据来自 Gemini Resets（CC BY 4.0）" in text
+
+
+def test_gemini_event_push_and_dedupe():
+    cfg = _config()
+    snap = _gemini_snapshot()
+    state = {
+        "initialized": True,
+        "last_alert_id": "", "last_alert_state": "",
+        "last_reset_at": "2026-12-24T22:51:24.000Z",
+        "last_event_id": "2136233307503525904",
+        "prob_above": True,
+        "last_prob_alert_at": 0,
+        "last_daily_date": "",
+    }
+    events, next_state = service.compute_events(snap, state, cfg, now=datetime(2026, 12, 30, 10, 0, 0))
+    assert len(events) == 1
+    assert events[0].startswith("Gemini重置速报\n────────────\n✅ 全量重置")
+    assert "💬 译文 再次为所有 Antigravity 用户重置 Gemini 配额，且不改变每周刷新时间！" in events[0]
+    assert "ℹ️ 官方已公告，生效以账号用量页为准" in events[0]
+    assert next_state["last_event_id"] == "2137657618319728735"
+    again, _ = service.compute_events(snap, next_state, cfg, now=datetime(2026, 12, 30, 10, 5, 0))
+    assert again == []
+
+
+def test_gemini_probability_alert_only_on_threshold_crossing():
+    cfg = _config(probability_alert_percent=50)
+    low = _gemini_snapshot(claim=0.30)
+    events, state = service.compute_events(low, {}, cfg, now=datetime(2026, 12, 30, 10, 0, 0))
+    assert len(events) == 1 and "已开启 Gemini 重置推送" in events[0]
+    assert state["prob_above"] is False
+
+    high = _gemini_snapshot(claim=0.62)
+    events, next_state = service.compute_events(high, state, cfg, now=datetime(2026, 12, 30, 10, 5, 0))
+    assert len(events) == 1
+    assert "⚡ 概率预警" in events[0]
+    assert "未来 7 天重置概率升到 62%（阈值 50%）" in events[0]
+    assert next_state["prob_above"] is True
+
+
+def test_resolve_provider_and_gemini_subscription_commands():
+    assert service.resolve_provider({"command_name": "gemini重置"}) == service.PROVIDER_GEMINI
+    assert service.resolve_provider({"command_name": "重置预测", "command_args": "gemini"}) == service.PROVIDER_GEMINI
+    assert service.resolve_provider({"content": "订阅重置 gemini"}) == service.PROVIDER_GEMINI
+    assert service.resolve_provider({"command_name": "重置预测"}) == service.PROVIDER_CODEX
+    assert service.resolve_operation({"command_name": "gemini订阅重置"}) == "subscribe"
+    assert service.resolve_operation({"command_name": "gemini取消订阅重置"}) == "unsubscribe"
+    assert service.resolve_operation({"command_name": "订阅重置", "command_args": "gemini"}) == "subscribe"
+
+
+def test_manifest_commands_include_gemini():
+    from app.services.plugin_manifest import parse_manifest
+
+    path = Path(__file__).resolve().parents[1] / "plugins/codex_reset/config.toml"
+    manifest = parse_manifest(path.read_text(encoding="utf-8"))
+    assert "gemini重置" in manifest["matcher"]["commands"]
+    assert "gemini预测" in manifest["matcher"]["commands"]
+    assert manifest["runtime"]["gemini_base_url"] == "https://gemini-resets.com"
+    assert manifest["runtime"]["gemini_auto_push_enabled"] is True
+
+
+def test_direct_gemini_subscribe_stores_provider_subscription(monkeypatch: pytest.MonkeyPatch):
+    binding = SimpleNamespace(id=7, tenant_id=1, bot_id=3)
+    conversation = SimpleNamespace(
+        id=11, tenant_id=1, bot_id=3, channel_id=4,
+        external_id="wxid_user", chat_type="direct",
+    )
+    added = []
+
+    class FakeDB:
+        def get(self, model, _id):
+            return conversation if model.__name__ == "Conversation" else binding
+
+        def scalar(self, _stmt):
+            return None
+
+        def add(self, row):
+            added.append(row)
+
+        def flush(self):
+            return None
+
+    monkeypatch.setattr(service, "format_command_reply", lambda *a, **k: "Gemini 预测示例")
+    context = PluginExecutionContext(tenant_id=1, binding_id=7, bot_id=3, conversation_id=11)
+    request = PluginExecutionRequest(
+        action="execute", config={},
+        payload={"command_name": "订阅重置", "command_args": "gemini", "content": "订阅重置 gemini"},
+        context=context,
+    )
+    result = plugin.execute_message_action(FakeDB(), request)
+    assert result.output["provider_status"] == "subscribed"
+    assert "已开启个人 Gemini 重置速报订阅" in result.output["reply_text"]
+    assert "Gemini 预测示例" in result.output["reply_text"]
+    assert added[0].state_key == "direct:11:gemini"
+    assert '"provider": "gemini"' in added[0].payload_json

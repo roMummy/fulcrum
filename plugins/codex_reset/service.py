@@ -1,6 +1,8 @@
-"""Codex/GPT reset forecast polling and group push helpers.
+"""Codex/GPT and Gemini reset forecast polling and group push helpers.
 
-Data source: https://codex-reset.com (public forecast, timeline APIs).
+Data sources:
+- https://codex-reset.com (public forecast, timeline APIs)
+- https://gemini-resets.com (public status/resets APIs, CC BY 4.0 attribution)
 """
 from __future__ import annotations
 
@@ -28,7 +30,13 @@ SCHEDULE_ACTION_KEY = "codex_reset_poll"
 STATE_NAMESPACE = "codex_reset"
 SUBSCRIPTION_NAMESPACE = "codex_reset_subscription"
 DEFAULT_API_BASE_URL = "https://codex-reset.com"
+DEFAULT_GEMINI_API_BASE_URL = "https://gemini-resets.com"
+PROVIDER_CODEX = "codex"
+PROVIDER_GEMINI = "gemini"
 REPORT_TITLE = "Codex重置速报"
+GEMINI_REPORT_TITLE = "Gemini重置速报"
+GEMINI_SOURCE_URL = "https://gemini-resets.com/"
+GEMINI_ATTRIBUTION = "数据来自 Gemini Resets（CC BY 4.0）"
 REPORT_DIVIDER = "────────────"
 CONFIDENCE_LABELS = {"low": "低", "medium": "中", "high": "高"}
 WINDOW_LABEL_ZH = {
@@ -57,6 +65,8 @@ class CodexResetConfig:
     daily_summary_time: tuple[int, int]
     include_source_link: bool
     translate_events: bool
+    gemini_base_url: str = DEFAULT_GEMINI_API_BASE_URL
+    gemini_auto_push_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -82,6 +92,15 @@ class ForecastSnapshot:
     reset_count: int
     avg_interval_days: float | None
     timeline_events: tuple[dict[str, Any], ...]
+    provider: str = PROVIDER_CODEX
+    prob_week: int = 0
+    forecast_by: str = ""
+    forecast_days: int = 0
+    active_watch: dict[str, Any] | None = None
+    scheduled_reset: dict[str, Any] | None = None
+    latest_reset_id: str = ""
+    latest_reset_note: str = ""
+    latest_reset_translation: str = ""
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
@@ -112,11 +131,11 @@ def _clock_time(value: Any, default: tuple[int, int]) -> tuple[int, int]:
     return int(match.group(1)), int(match.group(2))
 
 
-def _api_base(value: Any) -> str:
-    raw = str(value or DEFAULT_API_BASE_URL).strip().rstrip("/")
+def _api_base(value: Any, default: str = DEFAULT_API_BASE_URL) -> str:
+    raw = str(value or default).strip().rstrip("/")
     match = re.match(r"^https?://[^/\s]+", raw)
     if not match:
-        return DEFAULT_API_BASE_URL
+        return default
     return raw
 
 
@@ -136,6 +155,8 @@ def load_config(raw: Mapping[str, Any] | None) -> CodexResetConfig:
         daily_summary_time=_clock_time(data.get("daily_summary_time"), (9, 0)),
         include_source_link=_as_bool(data.get("include_source_link"), True),
         translate_events=_as_bool(data.get("translate_events"), True),
+        gemini_base_url=_api_base(data.get("gemini_base_url"), DEFAULT_GEMINI_API_BASE_URL),
+        gemini_auto_push_enabled=_as_bool(data.get("gemini_auto_push_enabled"), True),
     )
 
 
@@ -292,6 +313,178 @@ def snapshot_from_payload(
     )
 
 
+def _fetch_gemini_json(config: CodexResetConfig, path: str, *, timeout_seconds: int | None = None) -> dict[str, Any]:
+    timeout = timeout_seconds or config.request_timeout_seconds
+    client = PluginHttpClient()
+    response = client.request(
+        "GET",
+        f"{config.gemini_base_url}{path}",
+        headers={"User-Agent": "fulcrum/1.0", "Accept": "application/json"},
+        connect_timeout_seconds=min(6, timeout),
+        total_timeout_seconds=timeout,
+        max_response_bytes=3 * 1024 * 1024,
+        retry_count=1,
+    )
+    if not 200 <= response.status_code < 300:
+        raise ValueError(f"Gemini 预测接口返回 HTTP {response.status_code}")
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise ValueError("Gemini 预测接口响应不是 JSON 对象")
+    return payload
+
+
+def fetch_gemini_status(config: CodexResetConfig) -> dict[str, Any]:
+    return _fetch_gemini_json(config, "/api/v1/status?locale=zh-CN")
+
+
+def fetch_gemini_resets(config: CodexResetConfig) -> dict[str, Any]:
+    return _fetch_gemini_json(
+        config,
+        "/api/v1/resets?kind=all&limit=50",
+        timeout_seconds=min(12, config.request_timeout_seconds),
+    )
+
+
+def fetch_gemini_snapshot(config: CodexResetConfig) -> ForecastSnapshot:
+    """Fetch Gemini status first, then resets (resets failure only drops timeline details)."""
+    status = fetch_gemini_status(config)
+    resets: dict[str, Any] = {}
+    try:
+        resets = fetch_gemini_resets(config)
+    except Exception:  # noqa: BLE001 - status remains usable without event history
+        resets = {}
+    return snapshot_from_gemini_payload(status, resets)
+
+
+def _normalize_gemini_events(resets_payload: Mapping[str, Any] | None) -> tuple[dict[str, Any], ...]:
+    if not isinstance(resets_payload, Mapping):
+        return ()
+    raw_items = resets_payload.get("data")
+    if not isinstance(raw_items, list):
+        raw_items = resets_payload.get("events")
+    if not isinstance(raw_items, list):
+        return ()
+    events: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping) or not item.get("id"):
+            continue
+        kind = str(item.get("kind") or "reset").strip().lower()
+        reset_type = str(item.get("reset_type") or "").strip().lower()
+        source = item.get("source") if isinstance(item.get("source"), Mapping) else {}
+        events.append({
+            "id": str(item.get("id") or ""),
+            "type": "reset" if kind == "reset" else "policy",
+            "reset_kind": reset_type,
+            "summary": str(item.get("text") or "").strip(),
+            "announced_at": str(item.get("announced_at") or item.get("date") or "").strip(),
+            "effective_at": None,
+            "official_window": None,
+            "announcement_state": "announced",
+            "observation_result": "reset_observed" if kind == "reset" else "",
+            "confirmed": kind == "reset",
+            "url": str(source.get("url") or item.get("url") or "").strip(),
+            "scope": str(item.get("scope") or "").strip(),
+            "verification": str(item.get("verification") or "").strip(),
+            "usable_until": item.get("usable_until"),
+        })
+    events.sort(key=lambda item: str(item.get("announced_at") or ""), reverse=True)
+    return tuple(events)
+
+
+def _gemini_float(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def snapshot_from_gemini_payload(
+    status_payload: Mapping[str, Any],
+    resets_payload: Mapping[str, Any] | None = None,
+) -> ForecastSnapshot:
+    data = status_payload.get("data") if isinstance(status_payload.get("data"), Mapping) else status_payload
+    meta = status_payload.get("meta") if isinstance(status_payload.get("meta"), Mapping) else {}
+    forecast = data.get("forecast") if isinstance(data.get("forecast"), Mapping) else {}
+    latest = data.get("latest_reset") if isinstance(data.get("latest_reset"), Mapping) else {}
+    stats = data.get("stats") if isinstance(data.get("stats"), Mapping) else {}
+    events = _normalize_gemini_events(resets_payload)
+    latest_id = str(latest.get("id") or "").strip()
+    if latest_id and not any(str(item.get("id")) == latest_id for item in events):
+        source = latest.get("source") if isinstance(latest.get("source"), Mapping) else {}
+        kind = str(latest.get("kind") or "reset").strip().lower()
+        reset_type = str(latest.get("reset_type") or "").strip().lower()
+        events = ({
+            "id": latest_id,
+            "type": "reset" if kind == "reset" else "policy",
+            "reset_kind": reset_type,
+            "summary": str(latest.get("text") or "").strip(),
+            "announced_at": str(latest.get("announced_at") or "").strip(),
+            "effective_at": None,
+            "official_window": None,
+            "announcement_state": "announced",
+            "observation_result": "reset_observed" if kind == "reset" else "",
+            "confirmed": kind == "reset",
+            "url": str(source.get("url") or "").strip(),
+            "scope": str(latest.get("scope") or "").strip(),
+            "verification": str(latest.get("verification") or "").strip(),
+            "usable_until": latest.get("usable_until"),
+        },) + events
+    claim = _percent_int(forecast.get("claim"))
+    try:
+        forecast_days = int(forecast.get("days") or 0)
+    except (TypeError, ValueError):
+        forecast_days = 0
+    reset_count = 0
+    try:
+        reset_count = int(stats.get("total") or 0)
+    except (TypeError, ValueError):
+        reset_count = 0
+    if reset_count <= 0:
+        reset_count = sum(1 for item in events if item.get("type") == "reset")
+    active_watch = data.get("active_watch") if isinstance(data.get("active_watch"), Mapping) else None
+    scheduled_reset = data.get("scheduled_reset") if isinstance(data.get("scheduled_reset"), Mapping) else None
+    return ForecastSnapshot(
+        updated_at=str(data.get("checked_at") or meta.get("generated_at") or "").strip(),
+        probability_scope="gemini_week",
+        prob_24h=0,
+        prob_48h=0,
+        range_24h=None,
+        range_48h=None,
+        confidence="",
+        last_reset_at=str(latest.get("announced_at") or stats.get("last_reset_at") or "").strip(),
+        age_days=_gemini_float(stats.get("days_since_last")),
+        time_window_label="",
+        time_window_timezone="",
+        pace_text="",
+        alert_id="",
+        alert_kind="",
+        alert_state="",
+        alert_summary="",
+        alert_url="",
+        alert_at="",
+        reset_count=reset_count,
+        avg_interval_days=_gemini_float(stats.get("avg_interval_days")),
+        timeline_events=events,
+        provider=PROVIDER_GEMINI,
+        prob_week=claim if claim is not None else 0,
+        forecast_by=str(forecast.get("by") or "").strip(),
+        forecast_days=forecast_days,
+        active_watch=dict(active_watch) if active_watch else None,
+        scheduled_reset=dict(scheduled_reset) if scheduled_reset else None,
+        latest_reset_id=latest_id,
+        latest_reset_note=str(latest.get("text") or "").strip(),
+        latest_reset_translation=str(latest.get("localized_text") or "").strip(),
+    )
+
+
+def _snapshot_probability(snap: ForecastSnapshot) -> int:
+    return snap.prob_week if snap.provider == PROVIDER_GEMINI else snap.prob_24h
+
+
+def _snapshot_title(snap: ForecastSnapshot) -> str:
+    return GEMINI_REPORT_TITLE if snap.provider == PROVIDER_GEMINI else REPORT_TITLE
+
+
 def _full_time(value: Any) -> str:
     text = str(value or "").strip()
     if not text:
@@ -413,7 +606,53 @@ def _event_status(event: Mapping[str, Any], snap: ForecastSnapshot, section: str
     return "官方已公告"
 
 
+def _gemini_event_section(event: Mapping[str, Any]) -> tuple[str, str, str]:
+    kind = str(event.get("type") or "reset").lower()
+    reset_type = str(event.get("reset_kind") or "").lower()
+    if kind != "reset":
+        return "📜", "限额政策", "限额政策"
+    if reset_type == "banked":
+        return "🎟️", "备用重置", "备用重置"
+    if reset_type == "partial":
+        return "📡", "部分重置", "部分重置"
+    return "✅", "全量重置", "全量重置"
+
+
+def _gemini_event_report(event: Mapping[str, Any], snap: ForecastSnapshot, config: CodexResetConfig, translation: str = "") -> str:
+    icon, section, type_label = _gemini_event_section(event)
+    original = _readable_tweet(event.get("summary")) or snap.latest_reset_note or "—"
+    announced_at = event.get("announced_at") or snap.last_reset_at
+    verification = str(event.get("verification") or "").lower()
+    if str(event.get("type") or "reset").lower() != "reset":
+        status_text = "官方已公布限额政策变更"
+    elif verification == "provisional":
+        status_text = "官方已公告，生效以账号用量页为准"
+    else:
+        status_text = "官方已公告并重置配额"
+    lines = [
+        GEMINI_REPORT_TITLE,
+        REPORT_DIVIDER,
+        f"{icon} {section}",
+        f"🕐 公告时间 {_full_time(announced_at)}",
+        f"🔄 类型：{type_label}",
+        f"📝 原文 {original}",
+    ]
+    if translation:
+        lines.append(f"💬 译文 {translation}")
+    scope = str(event.get("scope") or "").strip()
+    if scope:
+        lines.append(f"👥 适用范围 {scope}")
+    lines.append(f"ℹ️ {status_text}")
+    lines.append(_stats_line(snap))
+    if config.include_source_link:
+        lines.append(f"🔗 {event.get('url') or GEMINI_SOURCE_URL}")
+        lines.append(f"ℹ️ {GEMINI_ATTRIBUTION}")
+    return "\n".join(lines)
+
+
 def _event_report(event: Mapping[str, Any], snap: ForecastSnapshot, config: CodexResetConfig, translation: str = "") -> str:
+    if snap.provider == PROVIDER_GEMINI:
+        return _gemini_event_report(event, snap, config, translation)
     icon, section = _event_section(event, snap)
     original = _readable_tweet(event.get("summary")) or snap.alert_summary or "—"
     announced_at = event.get("announced_at") or event.get("date") or snap.alert_at or snap.last_reset_at
@@ -433,6 +672,51 @@ def _event_report(event: Mapping[str, Any], snap: ForecastSnapshot, config: Code
     return "\n".join(lines)
 
 
+def format_gemini_report(
+    snap: ForecastSnapshot,
+    config: CodexResetConfig,
+    *,
+    heading: str = "📅 重置预测",
+    intro: str = "",
+) -> str:
+    lines = [GEMINI_REPORT_TITLE, REPORT_DIVIDER]
+    if intro:
+        lines.append(intro)
+    lines.extend([
+        heading,
+        f"🔮 未来 7 天重置概率：{snap.prob_week}%",
+    ])
+    if snap.forecast_by:
+        lines.append(f"⏳ 预测截止 {_full_time(snap.forecast_by)}")
+    reset_text = _reset_summary(snap)
+    if reset_text:
+        lines.append(f"📝 最近重置 {reset_text}")
+    watch = snap.active_watch if isinstance(snap.active_watch, Mapping) else None
+    if watch:
+        level = str(watch.get("level") or "").lower()
+        level_text = {"elevated": "关注", "strong": "强信号"}.get(level, level or "观察中")
+        reset_type = str(watch.get("reset_type") or "").lower()
+        type_text = {"full": "全量重置", "banked": "备用重置"}.get(reset_type, reset_type or "重置")
+        watch_line = f"👀 活跃观察：{level_text} · {type_text}"
+        if watch.get("expires_at"):
+            watch_line += f" · 有效至 {_full_time(watch.get('expires_at'))}"
+        lines.append(watch_line)
+    scheduled = snap.scheduled_reset if isinstance(snap.scheduled_reset, Mapping) else None
+    if scheduled:
+        reset_type = str(scheduled.get("reset_type") or "").lower()
+        type_text = {"full": "全量重置", "banked": "备用重置"}.get(reset_type, reset_type or "重置")
+        status = str(scheduled.get("status") or "").lower()
+        status_text = {"pending": "待确认", "awaiting_confirmation": "等待确认"}.get(status, status or "已公告")
+        lines.append(f"📅 已公告计划：{_full_time(scheduled.get('scheduled_for'))} · {type_text}（{status_text}）")
+    lines.append(_stats_line(snap))
+    if snap.updated_at:
+        lines.append(f"🕐 数据更新 {_short_time(snap.updated_at)}")
+    if config.include_source_link:
+        lines.append(f"🔗 {GEMINI_SOURCE_URL}")
+        lines.append(f"ℹ️ {GEMINI_ATTRIBUTION}")
+    return "\n".join(lines)
+
+
 def format_forecast_report(
     snap: ForecastSnapshot,
     config: CodexResetConfig,
@@ -440,6 +724,8 @@ def format_forecast_report(
     heading: str = "📅 重置预测",
     intro: str = "",
 ) -> str:
+    if snap.provider == PROVIDER_GEMINI:
+        return format_gemini_report(snap, config, heading=heading, intro=intro)
     lines = [REPORT_TITLE, REPORT_DIVIDER]
     if intro:
         lines.append(intro)
@@ -507,7 +793,14 @@ def _pseudo_event(snap: ForecastSnapshot) -> dict[str, Any]:
     }
 
 
-def _translate_event(db: Session | None, context, text: str, config: CodexResetConfig) -> str:
+def _translate_event(
+    db: Session | None,
+    context,
+    text: str,
+    config: CodexResetConfig,
+    *,
+    provider: str = PROVIDER_CODEX,
+) -> str:
     cleaned = _readable_tweet(text)
     if not config.translate_events or not cleaned or db is None:
         return ""
@@ -524,10 +817,11 @@ def _translate_event(db: Session | None, context, text: str, config: CodexResetC
         )
         tenant_id = getattr(context, "tenant_id", 0) or 0
         binding_id = getattr(context, "binding_id", 0) or 0
+        product_label = "Gemini 配额重置" if provider == PROVIDER_GEMINI else "Codex/GPT 重置"
         generated = client.generate(
-            user_prompt=f"请把下面这条关于 Codex/GPT 重置的推文翻译成简洁自然的中文，只输出译文，不要解释：\n{cleaned[:1200]}",
+            user_prompt=f"请把下面这条关于 {product_label} 的推文翻译成简洁自然的中文，只输出译文，不要解释：\n{cleaned[:1200]}",
             system_prompt="你是翻译助手，只输出中文译文；保留产品名、数字和时间，不要添加评论。",
-            user_id=f"tenant-{tenant_id}:binding-{binding_id}:codex-reset",
+            user_id=f"tenant-{tenant_id}:binding-{binding_id}:{provider}-reset",
             timeout_seconds=min(15, config.request_timeout_seconds),
             temperature=0.1,
             max_tokens=300,
@@ -537,6 +831,53 @@ def _translate_event(db: Session | None, context, text: str, config: CodexResetC
         return translated
     except Exception:  # noqa: BLE001 - translation is optional; keep the original tweet
         return ""
+
+
+def _gemini_watch_key(watch: Mapping[str, Any] | None) -> str:
+    if not isinstance(watch, Mapping):
+        return ""
+    return "|".join(str(watch.get(key) or "") for key in ("level", "reset_type", "expires_at", "tweet_id"))
+
+
+def _gemini_schedule_key(scheduled: Mapping[str, Any] | None) -> str:
+    if not isinstance(scheduled, Mapping):
+        return ""
+    return "|".join(str(scheduled.get(key) or "") for key in ("scheduled_for", "reset_type", "status", "tweet_id"))
+
+
+def _gemini_notice(snap: ForecastSnapshot, item: Mapping[str, Any], config: CodexResetConfig, *, kind: str) -> str:
+    reset_type = str(item.get("reset_type") or "").lower()
+    type_text = {"full": "全量重置", "banked": "备用重置"}.get(reset_type, reset_type or "重置")
+    lines = [GEMINI_REPORT_TITLE, REPORT_DIVIDER]
+    if kind == "scheduled":
+        status = str(item.get("status") or "").lower()
+        status_text = {"pending": "待确认", "awaiting_confirmation": "等待确认"}.get(status, status or "已公告")
+        lines.extend([
+            "📅 重置计划公告",
+            f"⏳ 计划时间 {_full_time(item.get('scheduled_for'))}",
+            f"🔄 类型：{type_text}",
+            f"ℹ️ 状态：{status_text}",
+        ])
+        source_url = str(item.get("tweet_url") or GEMINI_SOURCE_URL)
+    else:
+        level = str(item.get("level") or "").lower()
+        level_text = {"elevated": "关注", "strong": "强信号"}.get(level, level or "观察中")
+        lines.extend([
+            "👀 活跃观察",
+            f"📡 信号强度：{level_text}",
+            f"🔄 类型：{type_text}",
+        ])
+        if item.get("expires_at"):
+            lines.append(f"⏳ 有效至 {_full_time(item.get('expires_at'))}")
+        source_url = str(item.get("tweet_url") or GEMINI_SOURCE_URL)
+    text = _readable_tweet(item.get("text"))
+    if text:
+        lines.append(f"📝 原文 {text}")
+    lines.append(_stats_line(snap))
+    if config.include_source_link:
+        lines.append(f"🔗 {source_url}")
+        lines.append(f"ℹ️ {GEMINI_ATTRIBUTION}")
+    return "\n".join(lines)
 
 
 def compute_events(
@@ -552,11 +893,18 @@ def compute_events(
     previous = dict(state) if isinstance(state, Mapping) else {}
     initialized = bool(previous.get("initialized"))
     threshold = config.probability_alert_percent
-    above = snap.prob_24h >= threshold
+    headline_prob = _snapshot_probability(snap)
+    above = headline_prob >= threshold
     now_ts = current.timestamp()
     today = current.strftime("%Y-%m-%d")
     headline = snap.timeline_events[0] if snap.timeline_events else None
     headline_id = str(headline.get("id") or "") if headline else ""
+    is_gemini = snap.provider == PROVIDER_GEMINI
+    provider_label = "Gemini" if is_gemini else "Codex"
+    watch = snap.active_watch if isinstance(snap.active_watch, Mapping) else None
+    scheduled = snap.scheduled_reset if isinstance(snap.scheduled_reset, Mapping) else None
+    watch_key = _gemini_watch_key(watch)
+    schedule_key = _gemini_schedule_key(scheduled)
 
     next_state: dict[str, Any] = {
         "initialized": True,
@@ -567,12 +915,16 @@ def compute_events(
         "prob_above": above,
         "last_prob_alert_at": float(previous.get("last_prob_alert_at") or 0),
         "last_daily_date": str(previous.get("last_daily_date") or ""),
+        "last_watch_key": str(previous.get("last_watch_key") or ""),
+        "last_schedule_key": str(previous.get("last_schedule_key") or ""),
     }
     events: list[str] = []
 
     if not initialized:
         if config.push_initial_summary:
-            events.append(format_forecast_report(snap, config, heading="📅 重置预测", intro="已开启 Codex 重置推送"))
+            events.append(
+                format_forecast_report(snap, config, heading="📅 重置预测", intro=f"已开启 {provider_label} 重置推送")
+            )
         if above:
             next_state["last_prob_alert_at"] = now_ts
         if config.daily_summary_enabled and _at_or_after(current, config.daily_summary_time):
@@ -601,23 +953,48 @@ def compute_events(
             original = _readable_tweet(report_event.get("summary")) or snap.alert_summary
             if original:
                 translation = translator(original)
+        if (
+            is_gemini
+            and not translation
+            and snap.latest_reset_translation
+            and str(report_event.get("id") or "") == snap.latest_reset_id
+        ):
+            translation = snap.latest_reset_translation
         events.append(_event_report(report_event, snap, config, translation))
+
+    if is_gemini and config.notify_events:
+        if scheduled and schedule_key and schedule_key != str(previous.get("last_schedule_key") or ""):
+            events.append(_gemini_notice(snap, scheduled, config, kind="scheduled"))
+            next_state["last_schedule_key"] = schedule_key
+        if watch and watch_key and watch_key != str(previous.get("last_watch_key") or ""):
+            events.append(_gemini_notice(snap, watch, config, kind="watch"))
+            next_state["last_watch_key"] = watch_key
 
     previous_above = bool(previous.get("prob_above"))
     if config.notify_probability and above and not previous_above:
         last_alert_at = float(previous.get("last_prob_alert_at") or 0)
         if now_ts - last_alert_at >= config.probability_cooldown_hours * 3600:
-            lines = [
-                REPORT_TITLE, REPORT_DIVIDER, "⚡ 概率预警",
-                f"🔮 未来 24 小时重置概率升到 {snap.prob_24h}%（阈值 {threshold}%）",
-                f"🔮 未来 48 小时：{snap.prob_48h}%",
-            ]
+            if is_gemini:
+                lines = [
+                    GEMINI_REPORT_TITLE, REPORT_DIVIDER, "⚡ 概率预警",
+                    f"🔮 未来 7 天重置概率升到 {snap.prob_week}%（阈值 {threshold}%）",
+                ]
+                if snap.forecast_by:
+                    lines.append(f"⏳ 预测截止 {_full_time(snap.forecast_by)}")
+            else:
+                lines = [
+                    REPORT_TITLE, REPORT_DIVIDER, "⚡ 概率预警",
+                    f"🔮 未来 24 小时重置概率升到 {snap.prob_24h}%（阈值 {threshold}%）",
+                    f"🔮 未来 48 小时：{snap.prob_48h}%",
+                ]
             reset_text = _reset_summary(snap)
             if reset_text:
                 lines.append(f"📝 最近重置 {reset_text}")
             lines.append(_stats_line(snap))
             if config.include_source_link:
-                lines.append("🔗 https://codex-reset.com/")
+                lines.append(f"🔗 {GEMINI_SOURCE_URL}" if is_gemini else "🔗 https://codex-reset.com/")
+                if is_gemini:
+                    lines.append(f"ℹ️ {GEMINI_ATTRIBUTION}")
             events.append("\n".join(lines))
             next_state["last_prob_alert_at"] = now_ts
 
@@ -632,14 +1009,36 @@ def compute_events(
     return events, next_state
 
 
-def _state_key(conversation: Conversation) -> str:
+def _state_key(conversation: Conversation, provider: str = PROVIDER_CODEX) -> str:
     raw = f"{conversation.channel_id}:{conversation.external_id}".encode("utf-8")
     prefix = "direct" if str(getattr(conversation, "chat_type", "") or "").strip().lower() == "direct" else "group"
-    return prefix + ":" + hashlib.sha256(raw).hexdigest()[:32]
+    base = prefix + ":" + hashlib.sha256(raw).hexdigest()[:32]
+    return f"gemini:{base}" if provider == PROVIDER_GEMINI else base
 
 
-def _subscription_key(conversation: Conversation) -> str:
-    return f"direct:{int(conversation.id)}"
+def _subscription_key(conversation: Conversation, provider: str = PROVIDER_CODEX) -> str:
+    suffix = ":gemini" if provider == PROVIDER_GEMINI else ""
+    return f"direct:{int(conversation.id)}{suffix}"
+
+
+def _normalize_provider(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if text in {"gemini", "google", "agy", "antigravity"}:
+        return PROVIDER_GEMINI
+    return PROVIDER_CODEX
+
+
+def resolve_provider(payload: Mapping[str, Any] | None) -> str:
+    """Detect target provider from command name, command args or message content."""
+    data = payload if isinstance(payload, Mapping) else {}
+    command_name = str(data.get("command_name") or "").strip().lstrip("/#").lower()
+    command_args = str(data.get("command_args") or "").strip().lower()
+    content = str(data.get("content") or data.get("message_text") or "").strip().lower()
+    tokens = {token.strip().lstrip("/#") for token in re.split(r"\s+", content) if token.strip()}
+    args_tokens = {token.strip() for token in re.split(r"\s+", command_args) if token.strip()}
+    if "gemini" in command_name or "gemini" in tokens or "gemini" in args_tokens:
+        return PROVIDER_GEMINI
+    return PROVIDER_CODEX
 
 
 def resolve_operation(payload: Mapping[str, Any] | None) -> str:
@@ -648,27 +1047,37 @@ def resolve_operation(payload: Mapping[str, Any] | None) -> str:
     name = str(data.get("command_name") or "").strip().lstrip("/#")
     content = str(data.get("content") or data.get("message_text") or "").strip()
     token = name or (content.split(maxsplit=1)[0].lstrip("/#") if content else "")
-    if token == "订阅重置":
+    if token in {"订阅重置", "gemini订阅重置", "gemini订阅"}:
         return "subscribe"
-    if token in {"取消订阅重置", "取消重置订阅"}:
+    if token in {"取消订阅重置", "取消重置订阅", "gemini取消订阅重置", "gemini取消订阅"}:
         return "unsubscribe"
     return "query"
 
 
-def _is_subscribed(db: Session, binding: BotPlugin, conversation_id: int) -> bool:
+def _is_subscribed(db: Session, binding: BotPlugin, conversation_id: int, provider: str = PROVIDER_CODEX) -> bool:
+    suffix = ":gemini" if provider == PROVIDER_GEMINI else ""
     row = db.scalar(
         select(PluginStateRecord).where(
             PluginStateRecord.tenant_id == binding.tenant_id,
             PluginStateRecord.bot_plugin_id == binding.id,
             PluginStateRecord.namespace == SUBSCRIPTION_NAMESPACE,
-            PluginStateRecord.state_key == f"direct:{int(conversation_id)}",
+            PluginStateRecord.state_key == f"direct:{int(conversation_id)}{suffix}",
         )
     )
-    return bool(row and _parse_json_object(row.payload_json).get("subscribed"))
+    if not row:
+        return False
+    payload = _parse_json_object(row.payload_json)
+    return bool(payload.get("subscribed")) and _normalize_provider(payload.get("provider")) == provider
 
 
-def _set_subscription(db: Session, binding: BotPlugin, conversation: Conversation, subscribed: bool) -> None:
-    key = _subscription_key(conversation)
+def _set_subscription(
+    db: Session,
+    binding: BotPlugin,
+    conversation: Conversation,
+    subscribed: bool,
+    provider: str = PROVIDER_CODEX,
+) -> None:
+    key = _subscription_key(conversation, provider)
     row = db.scalar(
         select(PluginStateRecord).where(
             PluginStateRecord.tenant_id == binding.tenant_id,
@@ -680,6 +1089,7 @@ def _set_subscription(db: Session, binding: BotPlugin, conversation: Conversatio
     payload = json.dumps(
         {
             "subscribed": subscribed,
+            "provider": provider,
             "conversation_id": int(conversation.id),
             "updated_at": now_shanghai().isoformat(),
         },
@@ -718,6 +1128,7 @@ def _resolve_target_conversations(
     binding: BotPlugin,
     *,
     conversation_id: int | None = None,
+    provider: str = PROVIDER_CODEX,
 ) -> list[Conversation]:
     """Groups with the plugin enabled plus direct chats that explicitly subscribed."""
     bot_id = int(binding.bot_id)
@@ -727,7 +1138,7 @@ def _resolve_target_conversations(
         if channel is None:
             return False
         if str(conversation.chat_type or "").strip().lower() == "direct":
-            if not _is_subscribed(db, binding, int(conversation.id)):
+            if not _is_subscribed(db, binding, int(conversation.id), provider):
                 return False
         elif str(conversation.chat_type or "").strip().lower() != "group":
             return False
@@ -769,6 +1180,7 @@ def _resolve_target_conversations(
         int(_parse_json_object(row.payload_json).get("conversation_id") or 0)
         for row in sub_rows
         if _parse_json_object(row.payload_json).get("subscribed")
+        and _normalize_provider(_parse_json_object(row.payload_json).get("provider")) == provider
     } - {0})
     if subscribed_ids:
         direct_stmt = (
@@ -811,7 +1223,13 @@ def _conversation_for_subscription(
     return binding, conversation, ""
 
 
-def subscribe_direct(db: Session, request: PluginExecutionRequest, *, include_report: bool = True) -> PluginExecutionResult:
+def subscribe_direct(
+    db: Session,
+    request: PluginExecutionRequest,
+    *,
+    include_report: bool = True,
+    provider: str = PROVIDER_CODEX,
+) -> PluginExecutionResult:
     binding, conversation, error = _conversation_for_subscription(db, request)
     if error or binding is None or conversation is None:
         return PluginExecutionResult(
@@ -820,21 +1238,31 @@ def subscribe_direct(db: Session, request: PluginExecutionRequest, *, include_re
                     "reply_text": error,
                     "replies": standard_replies([text_reply(error)])},
         )
-    _set_subscription(db, binding, conversation, True)
-    reply = "已开启个人 Codex 重置速报订阅，后续将在私聊推送重置速报/每日预测。\n发送「取消订阅重置」可关闭。"
+    _set_subscription(db, binding, conversation, True, provider)
+    if provider == PROVIDER_GEMINI:
+        reply = "已开启个人 Gemini 重置速报订阅，后续将在私聊推送重置速报/每日预测。\n发送「取消订阅重置 gemini」可关闭。"
+        done_message = "已开启个人 Gemini 重置速报订阅。"
+    else:
+        reply = "已开启个人 Codex 重置速报订阅，后续将在私聊推送重置速报/每日预测。\n发送「取消订阅重置」可关闭。"
+        done_message = "已开启个人 Codex 重置速报订阅。"
     if include_report:
         try:
-            reply += "\n\n" + format_command_reply(request.config, db=db, context=request.context)
+            reply += "\n\n" + format_command_reply(request.config, db=db, context=request.context, provider=provider)
         except Exception:  # noqa: BLE001 - subscription is already saved
             reply += "\n\n当前预测暂时获取失败，后续轮询会继续推送。"
     return PluginExecutionResult(
-        ok=True, status="completed", message="已开启个人 Codex 重置速报订阅。",
+        ok=True, status="completed", message=done_message,
         output={"provider_status": "subscribed", "reply_text": reply,
                 "replies": standard_replies([text_reply(reply)])},
     )
 
 
-def unsubscribe_direct(db: Session, request: PluginExecutionRequest) -> PluginExecutionResult:
+def unsubscribe_direct(
+    db: Session,
+    request: PluginExecutionRequest,
+    *,
+    provider: str = PROVIDER_CODEX,
+) -> PluginExecutionResult:
     binding, conversation, error = _conversation_for_subscription(db, request)
     if error or binding is None or conversation is None:
         return PluginExecutionResult(
@@ -843,8 +1271,8 @@ def unsubscribe_direct(db: Session, request: PluginExecutionRequest) -> PluginEx
                     "reply_text": error,
                     "replies": standard_replies([text_reply(error)])},
         )
-    _set_subscription(db, binding, conversation, False)
-    reply = "已取消个人 Codex 重置速报订阅。"
+    _set_subscription(db, binding, conversation, False, provider)
+    reply = "已取消个人 Gemini 重置速报订阅。" if provider == PROVIDER_GEMINI else "已取消个人 Codex 重置速报订阅。"
     return PluginExecutionResult(
         ok=True, status="completed", message=reply,
         output={"provider_status": "unsubscribed", "reply_text": reply,
@@ -864,7 +1292,8 @@ def _schedule_override_chatrooms(db: Session, binding: BotPlugin) -> set[int]:
     ).all()
     result: set[int] = set()
     for scope in scopes:
-        if "auto_push_enabled" in _parse_json_object(scope.config_override_json):
+        override = _parse_json_object(scope.config_override_json)
+        if "auto_push_enabled" in override or "gemini_auto_push_enabled" in override:
             result.add(int(scope.chatroom_id))
     return result
 
@@ -894,8 +1323,9 @@ def _load_states(
     db: Session,
     binding: BotPlugin,
     conversations: list[Conversation],
+    provider: str = PROVIDER_CODEX,
 ) -> tuple[dict[int, dict[str, Any]], dict[str, PluginStateRecord]]:
-    keys = {_state_key(item): int(item.id) for item in conversations}
+    keys = {_state_key(item, provider): int(item.id) for item in conversations}
     if not keys:
         return {}, {}
     rows = db.scalars(
@@ -921,10 +1351,11 @@ def _save_states(
     updates: Mapping[int, dict[str, Any]],
     conversations: list[Conversation],
     rows_by_key: dict[str, PluginStateRecord],
+    provider: str = PROVIDER_CODEX,
 ) -> None:
     if not updates:
         return
-    keys = {int(item.id): _state_key(item) for item in conversations}
+    keys = {int(item.id): _state_key(item, provider) for item in conversations}
     for conversation_id, state in updates.items():
         key = keys.get(int(conversation_id))
         if not key:
@@ -944,6 +1375,137 @@ def _save_states(
         else:
             row.payload_json = payload
     db.flush()
+
+
+def _provider_label(provider: str) -> str:
+    return "Gemini" if provider == PROVIDER_GEMINI else "Codex"
+
+
+def _run_provider_schedule(
+    db: Session,
+    request: PluginExecutionRequest,
+    binding: BotPlugin,
+    config: CodexResetConfig,
+    provider: str,
+    targeted_conversation_id: int | None,
+    now,
+) -> dict[str, Any]:
+    label = _provider_label(provider)
+    conversations = _resolve_target_conversations(
+        db, binding, conversation_id=targeted_conversation_id, provider=provider
+    )
+    if not targeted_conversation_id and conversations:
+        conversations = _exclude_override_chatrooms(
+            db, conversations, _schedule_override_chatrooms(db, binding)
+        )
+    result: dict[str, Any] = {
+        "provider": provider,
+        "ok": True,
+        "status": "skipped",
+        "message": "",
+        "target_count": len(conversations),
+        "queued_conversation_count": 0,
+        "event_conversation_count": 0,
+        "outbound_job_ids": [],
+        "failed_targets": [],
+        "updated_state_count": 0,
+    }
+    if not conversations:
+        result.update({
+            "reason": "no_target_conversations",
+            "message": f"没有已开启 {label} 重置预测的群聊或私聊订阅。",
+        })
+        return result
+
+    try:
+        snapshot = fetch_gemini_snapshot(config) if provider == PROVIDER_GEMINI else fetch_snapshot(config)
+    except Exception as exc:  # noqa: BLE001 - scheduled result must report a stable failure
+        result.update({
+            "ok": False,
+            "status": "error",
+            "reason": "fetch_failed",
+            "message": f"{label} 重置预测获取失败：{type(exc).__name__}",
+            "error": f"{type(exc).__name__}: {exc}",
+        })
+        return result
+
+    states, rows_by_key = _load_states(db, binding, conversations, provider)
+    translation_cache: dict[str, str] = {}
+
+    def translator(text: str) -> str:
+        key = str(text or "").strip()
+        if not key:
+            return ""
+        if key not in translation_cache:
+            translation_cache[key] = _translate_event(db, request.context, key, config, provider=provider)
+        return translation_cache[key]
+
+    messages: dict[int, str] = {}
+    state_updates: dict[int, dict[str, Any]] = {}
+    for conversation in conversations:
+        conversation_id = int(conversation.id)
+        previous_state = states.get(conversation_id) or {}
+        events, next_state = compute_events(
+            snapshot, previous_state, config, now=now, translator=translator,
+        )
+        if next_state != previous_state:
+            state_updates[conversation_id] = next_state
+        if events:
+            messages[conversation_id] = "\n\n".join(events)
+
+    if not messages:
+        _save_states(db, binding, state_updates, conversations, rows_by_key, provider)
+        result.update({
+            "status": "skipped" if not state_updates else "completed",
+            "message": "预测暂无变化。" if not state_updates else "已更新重置预测状态。",
+            "updated_state_count": len(state_updates),
+        })
+        return result
+
+    target_conversations = [item for item in conversations if int(item.id) in messages]
+    batch_result = enqueue_outbound_jobs_by_conversation(
+        db,
+        conversations=target_conversations,
+        plugin_code=PLUGIN_CODE,
+        related_type="codex_reset_binding" if provider == PROVIDER_CODEX else "gemini_reset_binding",
+        related_id=binding.id,
+        priority=70,
+        payload_builder=lambda conversation, _channel: [
+            {
+                "external_id": conversation.external_id,
+                "receiver_id": conversation.external_id,
+                "chat_type": conversation.chat_type,
+                "message_type": "text",
+                "content": messages[int(conversation.id)],
+            }
+        ],
+        log_context={"binding_id": binding.id, "provider": provider},
+    )
+    pushed_ids = [int(item) for item in batch_result.get("pushed_conversation_ids") or []]
+    final_updates = {
+        conversation_id: state
+        for conversation_id, state in state_updates.items()
+        if conversation_id not in messages or conversation_id in pushed_ids
+    }
+    _save_states(db, binding, final_updates, conversations, rows_by_key, provider)
+
+    job_ids = list(batch_result.get("job_ids") or [])
+    failed_targets = list(batch_result.get("failed_targets") or [])
+    queued_count = len(pushed_ids)
+    summary = f"已向 {queued_count} 个会话创建 {label} 重置速报推送任务。"
+    if failed_targets:
+        summary += f" {len(failed_targets)} 个群聊创建失败。"
+    result.update({
+        "ok": not failed_targets,
+        "status": "completed" if not failed_targets else "partial",
+        "message": summary,
+        "queued_conversation_count": queued_count,
+        "event_conversation_count": len(messages),
+        "outbound_job_ids": job_ids,
+        "failed_targets": failed_targets,
+        "updated_state_count": len(final_updates),
+    })
+    return result
 
 
 def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> PluginExecutionResult:
@@ -969,120 +1531,55 @@ def execute_scheduled_action(db: Session, request: PluginExecutionRequest) -> Pl
         return PluginExecutionResult(
             ok=True,
             status="skipped",
-            message="Codex 重置预测自动推送已关闭。",
+            message="重置预测自动推送已关闭。",
             output={"reason": "disabled"},
         )
 
     targeted_conversation_id = int(request.context.conversation_id) if request.context.conversation_id else None
-    conversations = _resolve_target_conversations(
-        db, binding, conversation_id=targeted_conversation_id
-    )
-    if not targeted_conversation_id and conversations:
-        conversations = _exclude_override_chatrooms(
-            db, conversations, _schedule_override_chatrooms(db, binding)
-        )
-    if not conversations:
-        return PluginExecutionResult(
-            ok=True,
-            status="skipped",
-            message="没有已开启 Codex 重置预测的群聊或私聊订阅。",
-            output={"reason": "no_target_conversations", "target_count": 0, "queued_conversation_count": 0},
-        )
+    providers = [PROVIDER_CODEX]
+    if config.gemini_auto_push_enabled:
+        providers.append(PROVIDER_GEMINI)
 
-    try:
-        snapshot = fetch_snapshot(config)
-    except Exception as exc:  # noqa: BLE001 - scheduled result must report a stable failure
+    now = now_shanghai()
+    results = [
+        _run_provider_schedule(db, request, binding, config, provider, targeted_conversation_id, now)
+        for provider in providers
+    ]
+    errors = [item for item in results if item["status"] == "error"]
+    healthy = [item for item in results if item["status"] != "error"]
+    failed_targets = [target for item in results for target in item.get("failed_targets") or []]
+    job_ids = [job_id for item in results for job_id in item.get("outbound_job_ids") or []]
+    queued_count = sum(int(item.get("queued_conversation_count") or 0) for item in results)
+    event_count = sum(int(item.get("event_conversation_count") or 0) for item in results)
+    updated_count = sum(int(item.get("updated_state_count") or 0) for item in results)
+    output = {
+        "target_count": sum(int(item.get("target_count") or 0) for item in results),
+        "queued_conversation_count": queued_count,
+        "event_conversation_count": event_count,
+        "outbound_job_ids": job_ids,
+        "failed_targets": failed_targets,
+        "updated_state_count": updated_count,
+        "provider_results": results,
+    }
+    if not healthy:
         return PluginExecutionResult(
             ok=False,
             status="error",
-            message=f"Codex 重置预测获取失败：{type(exc).__name__}",
-            output={"reason": "fetch_failed", "target_count": len(conversations)},
+            message="；".join(item["message"] for item in errors) or "重置预测获取失败。",
+            output=output,
         )
+    if queued_count <= 0:
+        if updated_count > 0:
+            return PluginExecutionResult(ok=True, status="completed", message="已更新重置预测状态。", output=output)
+        return PluginExecutionResult(ok=True, status="skipped", message="预测暂无变化。", output=output)
 
-    now = now_shanghai()
-    states, rows_by_key = _load_states(db, binding, conversations)
-    translation_cache: dict[str, str] = {}
-
-    def translator(text: str) -> str:
-        key = str(text or "").strip()
-        if not key:
-            return ""
-        if key not in translation_cache:
-            translation_cache[key] = _translate_event(db, request.context, key, config)
-        return translation_cache[key]
-
-    messages: dict[int, str] = {}
-    state_updates: dict[int, dict[str, Any]] = {}
-    for conversation in conversations:
-        conversation_id = int(conversation.id)
-        previous_state = states.get(conversation_id) or {}
-        events, next_state = compute_events(
-            snapshot, previous_state, config, now=now, translator=translator,
-        )
-        if next_state != previous_state:
-            state_updates[conversation_id] = next_state
-        if events:
-            messages[conversation_id] = "\n\n".join(events)
-
-    if not messages:
-        _save_states(db, binding, state_updates, conversations, rows_by_key)
-        return PluginExecutionResult(
-            ok=True,
-            status="skipped" if not state_updates else "completed",
-            message="预测暂无变化。" if not state_updates else "已更新 Codex 重置预测状态。",
-            output={
-                "target_count": len(conversations),
-                "queued_conversation_count": 0,
-                "outbound_job_ids": [],
-                "updated_state_count": len(state_updates),
-            },
-        )
-
-    target_conversations = [item for item in conversations if int(item.id) in messages]
-    batch_result = enqueue_outbound_jobs_by_conversation(
-        db,
-        conversations=target_conversations,
-        plugin_code=PLUGIN_CODE,
-        related_type="codex_reset_binding",
-        related_id=binding.id,
-        priority=70,
-        payload_builder=lambda conversation, _channel: [
-            {
-                "external_id": conversation.external_id,
-                "receiver_id": conversation.external_id,
-                "chat_type": conversation.chat_type,
-                "message_type": "text",
-                "content": messages[int(conversation.id)],
-            }
-        ],
-        log_context={"binding_id": binding.id},
-    )
-    pushed_ids = [int(item) for item in batch_result.get("pushed_conversation_ids") or []]
-    final_updates = {
-        conversation_id: state
-        for conversation_id, state in state_updates.items()
-        if conversation_id not in messages or conversation_id in pushed_ids
-    }
-    _save_states(db, binding, final_updates, conversations, rows_by_key)
-
-    job_ids = list(batch_result.get("job_ids") or [])
-    failed_targets = list(batch_result.get("failed_targets") or [])
-    queued_count = len(pushed_ids)
-    summary = f"已向 {queued_count} 个会话创建 Codex 重置速报推送任务。"
+    messages = [item["message"] for item in results if int(item.get("queued_conversation_count") or 0) > 0]
+    message = " ".join(messages) or "已创建重置速报推送任务。"
     if failed_targets:
-        summary += f" {len(failed_targets)} 个群聊创建失败。"
-    return PluginExecutionResult(
-        ok=not failed_targets,
-        status="completed" if not failed_targets else "partial",
-        message=summary,
-        output={
-            "target_count": len(conversations),
-            "queued_conversation_count": queued_count,
-            "event_conversation_count": len(messages),
-            "outbound_job_ids": job_ids,
-            "failed_targets": failed_targets,
-        },
-    )
+        message += f" {len(failed_targets)} 个群聊创建失败。"
+    ok = not failed_targets and not errors
+    status = "completed" if ok else "partial"
+    return PluginExecutionResult(ok=ok, status=status, message=message, output=output)
 
 
 def format_command_reply(
@@ -1090,13 +1587,26 @@ def format_command_reply(
     *,
     db: Session | None = None,
     context=None,
+    provider: str = PROVIDER_CODEX,
 ) -> str:
     cfg = load_config(config)
-    snapshot = fetch_snapshot(cfg)
+    provider = _normalize_provider(provider)
+    snapshot = fetch_gemini_snapshot(cfg) if provider == PROVIDER_GEMINI else fetch_snapshot(cfg)
     report = format_forecast_report(snapshot, cfg)
     headline = snapshot.timeline_events[0] if snapshot.timeline_events else None
     if headline:
-        translation = _translate_event(db, context, str(headline.get("summary") or ""), cfg) if db is not None else ""
+        translation = (
+            _translate_event(db, context, str(headline.get("summary") or ""), cfg, provider=provider)
+            if db is not None
+            else ""
+        )
+        if (
+            provider == PROVIDER_GEMINI
+            and not translation
+            and snapshot.latest_reset_translation
+            and str(headline.get("id") or "") == snapshot.latest_reset_id
+        ):
+            translation = snapshot.latest_reset_translation
         report += "\n\n" + _event_report(headline, snapshot, cfg, translation)
     return report
 
@@ -1105,17 +1615,23 @@ __all__ = [
     "CodexResetConfig",
     "ForecastSnapshot",
     "PLUGIN_CODE",
+    "PROVIDER_CODEX",
+    "PROVIDER_GEMINI",
     "SCHEDULE_ACTION_KEY",
     "compute_events",
     "execute_scheduled_action",
     "fetch_forecast",
+    "fetch_gemini_snapshot",
     "fetch_snapshot",
     "fetch_timeline",
     "format_command_reply",
     "format_forecast_report",
+    "format_gemini_report",
     "format_snapshot_text",
     "load_config",
     "resolve_operation",
+    "resolve_provider",
+    "snapshot_from_gemini_payload",
     "snapshot_from_payload",
     "subscribe_direct",
     "unsubscribe_direct",

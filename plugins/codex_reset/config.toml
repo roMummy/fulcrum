@@ -1,10 +1,10 @@
 [plugin]
 code = "codex_reset"
-display_name = "Codex 重置预测"
+display_name = "Codex / Gemini 重置预测"
 plugin_type = "command"
-version = "1.2.1"
+version = "1.3.0"
 author = "Fulcrum"
-description = "跟踪 codex-reset.com 的 GPT/Codex 重置预测：定时向已启用本插件的群或私聊订阅用户推送 Codex 重置速报、概率预警和每日摘要，也支持发送「重置预测」即时查询。"
+description = "跟踪 Codex 与 Gemini 重置预测：定时向已启用本插件的群或私聊订阅用户推送重置速报、概率预警和每日摘要，支持「重置预测」查 Codex、「gemini重置」查 Gemini。"
 default_enabled = false
 
 [capability]
@@ -16,14 +16,16 @@ consume_policy = "stop"
 timeout_ms = 60000
 
 [matcher]
-commands = ["重置预测", "codex重置", "gpt重置", "订阅重置", "取消订阅重置"]
+commands = ["重置预测", "codex重置", "gpt重置", "gemini重置", "gemini预测", "订阅重置", "取消订阅重置", "gemini订阅重置", "gemini取消订阅重置"]
 keywords = []
 require_mention = false
 
 [runtime]
 api_base_url = "https://codex-reset.com"
+gemini_base_url = "https://gemini-resets.com"
 request_timeout_seconds = 20
 auto_push_enabled = true
+gemini_auto_push_enabled = true
 poll_interval_seconds = 1800
 push_initial_summary = true
 notify_events = true
@@ -52,6 +54,14 @@ label = "开启自动推送"
 kind = "bool"
 default = true
 hint = "开启后按轮询间隔向已启用本插件的群推送预测变化、重置提醒和每日摘要。"
+group = "推送"
+
+[[config.fields]]
+key = "gemini_auto_push_enabled"
+label = "开启 Gemini 自动推送"
+kind = "bool"
+default = true
+hint = "开启后按轮询间隔同步推送 Gemini 重置事件、7 天概率预警和每日摘要。"
 group = "推送"
 
 [[config.fields]]
@@ -126,6 +136,13 @@ key = "api_base_url"
 label = "预测站点地址"
 kind = "url"
 default = "https://codex-reset.com"
+group = "数据源"
+
+[[config.fields]]
+key = "gemini_base_url"
+label = "Gemini 预测站点地址"
+kind = "url"
+default = "https://gemini-resets.com"
 group = "数据源"
 
 [[config.fields]]
